@@ -116,8 +116,13 @@ class HostCatalog:
                 project_root / "hosts.toml",
             ])
         else:
-            app_paths = resolve_app_paths()
-            candidates.append(app_paths.config_dir / "hosts.toml")
+            cwd = Path.cwd()
+            app_paths = resolve_app_paths(cwd)
+            candidates.extend([
+                app_paths.config_dir / "hosts.toml",
+                cwd / ".local" / "hosts.toml",
+                cwd / "hosts.toml",
+            ])
 
         for candidate in candidates:
             if candidate.is_file():

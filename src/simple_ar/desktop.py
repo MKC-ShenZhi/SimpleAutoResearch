@@ -77,8 +77,8 @@ def _load_project_env(project_root: Path) -> None:
     env_file = project_root / ".env"
     if env_file.is_file():
         load_dotenv(env_file, override=False)
+    app_paths = resolve_app_paths(project_root)
     if not os.environ.get("SIMPLE_AR_MODELS_CONFIG", "").strip():
-        app_paths = resolve_app_paths(project_root)
         for candidate in (
             app_paths.config_dir / "models.toml",
             project_root / ".local" / "models.toml",
@@ -86,6 +86,15 @@ def _load_project_env(project_root: Path) -> None:
         ):
             if candidate.is_file():
                 os.environ["SIMPLE_AR_MODELS_CONFIG"] = str(candidate.resolve())
+                break
+    if not os.environ.get("SIMPLE_AR_HOSTS_CONFIG", "").strip():
+        for candidate in (
+            app_paths.config_dir / "hosts.toml",
+            project_root / ".local" / "hosts.toml",
+            project_root / "hosts.toml",
+        ):
+            if candidate.is_file():
+                os.environ["SIMPLE_AR_HOSTS_CONFIG"] = str(candidate.resolve())
                 break
 
 

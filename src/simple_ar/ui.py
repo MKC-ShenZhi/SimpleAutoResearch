@@ -723,7 +723,7 @@ class Workspace:
                     HostCatalog.discover(self.project).get(raw_host)
                 ToolApplication.create(root, args.request, verify_creation=verify, **options)
                 if raw_host:
-                    from simple_ar.core.artifacts import write_json
+                    from simple_ar.core.artifacts import read_json, write_json
 
                     actions_path = root / 'actions.json'
                     saved_actions = read_json(actions_path)
