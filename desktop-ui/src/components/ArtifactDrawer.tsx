@@ -11,6 +11,8 @@ import {
   FolderOpen,
   Layers,
   Loader2,
+  Maximize2,
+  Minimize2,
   PenTool,
   Receipt,
   X,
@@ -58,6 +60,34 @@ export function ArtifactDrawer({
   const [pdfPage, setPdfPage] = useState(1);
   const [pdfTotal, setPdfTotal] = useState(1);
   const [figureInspectorOpen, setFigureInspectorOpen] = useState(false);
+  const [drawerWidth, setDrawerWidth] = useState<number>(() => {
+    const saved = parseInt(localStorage.getItem('sar_drawer_width') || '480', 10);
+    return Number.isFinite(saved) && saved >= 320 ? saved : 480;
+  });
+  const [expanded, setExpanded] = useState(false);
+  const [resizing, setResizing] = useState(false);
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setExpanded(false);
+    setResizing(true);
+    const onMove = (ev: MouseEvent) => {
+      const maxW = Math.max(420, Math.floor(window.innerWidth * 0.82));
+      const next = Math.max(320, Math.min(maxW, window.innerWidth - ev.clientX));
+      setDrawerWidth(next);
+    };
+    const onUp = () => {
+      setResizing(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setDrawerWidth((cur) => {
+        localStorage.setItem('sar_drawer_width', String(cur));
+        return cur;
+      });
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   // Load workspace files when tab === 'files'
   useEffect(() => {
@@ -170,12 +200,22 @@ export function ArtifactDrawer({
 
   return (
     <aside
-      className="flex h-full w-[440px] shrink-0 flex-col border-l"
+      className="relative flex h-full shrink-0 flex-col border-l"
       style={{
+        width: expanded ? 'min(82vw, 1100px)' : `${drawerWidth}px`,
         backgroundColor: 'var(--bg-sidebar)',
         borderColor: 'var(--border-subtle)',
       }}
     >
+      {/* Drag Resize Handle on Left Edge */}
+      <div
+        onMouseDown={startResize}
+        title="拖拽调节右侧栏宽度"
+        className={`absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize transition-colors ${
+          resizing ? 'bg-sky-500/60' : 'hover:bg-sky-500/35'
+        }`}
+      />
+      {resizing && <div className="fixed inset-0 z-40 cursor-col-resize" />}
       {/* Top Tabs */}
       <div
         className="flex items-center justify-between border-b px-3 py-2.5"
@@ -204,13 +244,22 @@ export function ArtifactDrawer({
             </button>
           ))}
         </div>
-        <button
-          onClick={onClose}
-          title="关闭成果面板"
-          className="rounded-md p-1 opacity-70 hover:opacity-100 cursor-pointer"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => setExpanded((v) => !v)}
+            title={expanded ? '还原右侧栏宽度' : '宽屏展开阅读'}
+            className="rounded-md p-1 opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            onClick={onClose}
+            title="关闭成果面板"
+            className="rounded-md p-1 opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* File Preview Mode */}

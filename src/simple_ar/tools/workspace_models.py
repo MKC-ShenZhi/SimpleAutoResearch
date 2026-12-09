@@ -142,9 +142,9 @@ class ReportDelivery(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     status: Literal['candidate', 'canonical']
     manuscript: str | None = None
-    formats: list[Literal['markdown','tex','pdf']] = Field(default_factory=list,max_length=3,
+    formats: list[Literal['markdown','tex','pdf','html']] = Field(default_factory=list,max_length=4,
         exclude_if=lambda value:not value,
-        description='Requested output formats claimed by this delivery. PDF/TeX require a current publication of this manuscript. Empty retains historical declarations.')
+        description='Requested output formats claimed by this delivery. PDF/TeX/HTML require a current publication of this manuscript. Empty retains historical declarations.')
 
 
 class DeliveryRequest(BaseModel):

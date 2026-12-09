@@ -696,6 +696,8 @@ class PublicationToolGateway:
             if not any(path.is_relative_to(project) for path in delivered):
                 continue
             required = {project / 'main.pdf'} if 'pdf' in formats else set()
+            if 'html' in formats:
+                required.add(project / 'index.html')
             if not required and 'tex' not in formats:
                 required.add(project / 'source.md')
             if not required.issubset(delivered):
@@ -709,6 +711,8 @@ class PublicationToolGateway:
                     continue
                 _, public = self._bound_publication(saved, result, data)
                 if 'pdf' in formats and data['manifest'].get('compiled') is not True:
+                    continue
+                if 'html' in formats and data['manifest'].get('format') != 'html':
                     continue
                 if 'tex' in formats:
                     required.update(self.workspace.resolve(path) for path in public)
