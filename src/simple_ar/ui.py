@@ -670,8 +670,10 @@ class Workspace:
                     changes['allow_execution'] = True
                 if data.get('allow_network') is True:
                     changes['allow_network'] = True
+                if data.get('allow_vision') is True:
+                    changes['allow_vision'] = True
                 if not changes:
-                    raise ValueError('请选择要授予的权限（允许执行或联网检索）。')
+                    raise ValueError('请选择要授予的权限（允许执行、联网检索或自动审图）。')
                 ToolApplication.load(root).supply(
                     supply_id=str(data.get('supply_id') or secrets.token_hex(8)),
                     reason='用户在桌面工作台授予会话权限',

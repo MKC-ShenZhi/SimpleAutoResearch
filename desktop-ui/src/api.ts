@@ -149,7 +149,7 @@ export const api = {
 
   grantAccess: (
     task: string,
-    grants: { allow_execution?: boolean; allow_network?: boolean; auto_approve?: boolean }
+    grants: { allow_execution?: boolean; allow_network?: boolean; allow_vision?: boolean; auto_approve?: boolean }
   ) =>
     apiPost<{ task: string; granted: string[] }>({
       op: 'grant_access',
