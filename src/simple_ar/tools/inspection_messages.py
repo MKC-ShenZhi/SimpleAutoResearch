@@ -532,8 +532,10 @@ class _InspectionMessagesMixin:
                 } if continuity else {}),
             history_access=('read_history' if history else 'read_file at the recorded authorized source path and range'),
             trailing_messages=[finish] if finish is not None else [])
+        from simple_ar.core.payload_sanitize import sanitize_observation_payload
+
         def fit():
-            fit_options['observations'] = observations
+            fit_options['observations'] = sanitize_observation_payload(observations)
             messages, metadata = fit_working_context(**fit_options)
             if original_observations is not None and handoff_size != len(original_observations):
                 supplied_notes = json.loads(messages[1]['content'])['working_view']['notes']
@@ -541,7 +543,9 @@ class _InspectionMessagesMixin:
                     memory['compacted_records'], self._path(saved['identity'], 'input'))
                 if len(visible) != handoff_size:
                     # A capacity-omitted note cannot replace the original source.
-                    fit_options['observations'] = [*original_observations, *observations[handoff_size:]]
+                    fit_options['observations'] = sanitize_observation_payload(
+                        [*original_observations, *observations[handoff_size:]]
+                    )
                     messages, metadata = fit_working_context(**fit_options)
             return messages, metadata
 

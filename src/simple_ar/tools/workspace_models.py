@@ -540,6 +540,9 @@ def workspace_observation_view(result: dict, *, record: str, directory_path: str
     tool result, delivery inventory, or accepted tool-argument transformation.
     Project-copy previews link to the complete immutable file/version inventory.
     """
+    from simple_ar.core.payload_sanitize import sanitize_observation_payload
+
+    result = sanitize_observation_payload(result)
     if result.get('tool_name') == 'run_process' and result.get('status') == 'error' and record:
         data = result.get('data') or {}
         projected = dict(data)

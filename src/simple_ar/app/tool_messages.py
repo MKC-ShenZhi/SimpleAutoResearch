@@ -429,12 +429,25 @@ class _ToolMessagesMixin:
             # Replacing write payloads with markers caused a real model to
             # copy the marker back into executable source.
             block.append(reply)
+            from simple_ar.core.payload_sanitize import (
+                fold_warm_observation,
+                hot_observation_turns,
+                warm_text_char_limit,
+            )
+            ctx_tokens = getattr(getattr(client, '_settings', None), 'context_input_tokens', None)
+            hot_turns = hot_observation_turns(ctx_tokens)
+            warm_limit = warm_text_char_limit(ctx_tokens)
+            total_turns = len(self.state['turns'])
+            is_warm_turn = len(blocks) < max(0, total_turns - hot_turns)
             for observation, outcome in zip(turn["tools"], outcomes):
                 # Directory tables and explicit copy-inventory previews reduce
                 # repeated metadata; raw receipts and source text are unchanged.
+                rec_path = 'records/' + observation['result'].removeprefix('attempts/')
                 view = workspace_observation_view(observations[observation["id"]],
-                    record='records/' + observation['result'].removeprefix('attempts/'),
+                    record=rec_path,
                     directory_path=outcome.get('arguments', {}).get('path'))
+                if is_warm_turn and view.get('status') == 'ok':
+                    view = fold_warm_observation(view, record=rec_path, max_text_chars=warm_limit)
                 if outcome['tool'] == 'read_file' and view.get('status') == 'ok' and (view.get('data') or {}).get('text'):
                     view = {**view, 'data': {key: value for key, value in view['data'].items() if key != 'text'} | {
                         'text_supply': 'Current bytes/ranges are in retained_text_windows or work_inputs; '

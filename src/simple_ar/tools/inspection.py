@@ -243,7 +243,10 @@ class InspectionToolGateway(_InspectionEvidenceMixin, _InspectionMessagesMixin):
                 'Reassessed_prior contains only supplied required concerns actually rechecked.'
                 + (' In an incremental re-review, focus on reassessed_prior and changed/added artifacts; '
                    'do not repeat environment/version probes or redundant checks on artifacts marked '
-                   'unchanged_since_prior_review unless a changed artifact or new claim invalidates them.'
+                   'unchanged_since_prior_review unless a changed artifact or new claim invalidates them. '
+                   'Do not escalate advisory polish (e.g., extra exploratory runs, readable label language, '
+                   'or minor wording tweaks) into required findings; if no established contradiction remains, '
+                   'return no required findings so delivery can converge cleanly.'
                    if 'revision_sources' in saved else '')
             )
         if saved.get('execution_protocol') in _SHARED_EXECUTION_PROTOCOLS:
