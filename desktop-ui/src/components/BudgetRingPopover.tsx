@@ -36,9 +36,25 @@ export function BudgetRingPopover({
   const [hovered, setHovered] = useState(false);
   const [addTurns, setAddTurns] = useState('15');
   const [addTokens, setAddTokens] = useState('600000');
+  const [popoverPos, setPopoverPos] = useState<{ left: number; bottom: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const open = pinned || hovered;
+
+  useEffect(() => {
+    if (!open) return;
+    const updatePos = () => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = 288;
+      const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
+      const bottom = Math.max(12, window.innerHeight - rect.top + 8);
+      setPopoverPos({ left, bottom });
+    };
+    updatePos();
+    window.addEventListener('resize', updatePos);
+    return () => window.removeEventListener('resize', updatePos);
+  }, [open]);
 
   useEffect(() => {
     if (!pinned) return;
@@ -164,10 +180,12 @@ export function BudgetRingPopover({
         </svg>
       </button>
 
-      {open && (
+      {open && popoverPos && (
         <div
-          className="absolute bottom-full right-0 z-40 mb-2 w-[288px] rounded-2xl border p-3.5 shadow-xl"
+          className="fixed z-50 w-[288px] rounded-2xl border p-3.5 shadow-2xl"
           style={{
+            left: `${popoverPos.left}px`,
+            bottom: `${popoverPos.bottom}px`,
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-strong)',
             color: 'var(--text-primary)',
