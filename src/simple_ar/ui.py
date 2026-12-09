@@ -520,6 +520,7 @@ class Workspace:
             local_workers = [task for task, (thread, _) in self.workers.items() if thread.is_alive()]
             auto_approve = name in self.auto_approve
         replies = []
+        timeline = []
         execution_host = None
         try:
             root = self.task(name)
@@ -527,6 +528,11 @@ class Workspace:
             raw_host = (state.get('config') or {}).get('execution_host')
             if isinstance(raw_host, str) and raw_host.strip():
                 execution_host = raw_host.strip()
+            from simple_ar.app.timeline import project_timeline
+
+            timeline = project_timeline(
+                root, state, sanitize=public_text, execution_host=execution_host
+            )
             for idx, turn in enumerate(state.get('turns', [])):
                 reply_ref = turn.get('reply')
                 if not reply_ref:
@@ -548,7 +554,8 @@ class Workspace:
             mode='live execution' if live else 'saved results browser',
             worker_live=live, stop_requested=stopping, worker_error=error,
             live_progress=live_progress, execution_host=execution_host,
-            local_workers=local_workers, auto_approve=auto_approve, replies=replies)
+            local_workers=local_workers, auto_approve=auto_approve,
+            replies=replies, timeline=timeline)
 
     def file(self, name: str, mount: str, relative: str) -> Path:
         root = self.task(name)

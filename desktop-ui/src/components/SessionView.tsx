@@ -26,6 +26,7 @@ import { summarizeResources } from '../utils/resources';
 import { BudgetRingPopover } from './BudgetRingPopover';
 import { MarkdownView } from './MarkdownView';
 import { RemoteHostPanel } from './RemoteHostPanel';
+import { TimelineFeed } from './TimelineFeed';
 
 interface SessionViewProps {
   meta: MetaResponse | null;
@@ -367,10 +368,17 @@ export function SessionView({
             </div>
           )}
 
-          {/* User Requests & Assistant Replies Stream */}
+          {/* User Requests & Borderless Interleaved Timeline Stream */}
           {snapshot.requests.map((req, idx) => {
-            const turnReplies = (snapshot.replies || []).filter(
-              (r) => r.request_count === idx + 1 || (idx === snapshot.requests.length - 1 && r.request_count > snapshot.requests.length)
+            const turnTimeline = (snapshot.timeline || []).filter(
+              (t) =>
+                t.request_count === idx + 1 ||
+                (idx === snapshot.requests.length - 1 && t.request_count > snapshot.requests.length)
+            );
+            const fallbackReplies = (snapshot.replies || []).filter(
+              (r) =>
+                r.request_count === idx + 1 ||
+                (idx === snapshot.requests.length - 1 && r.request_count > snapshot.requests.length)
             );
             return (
               <div key={idx} className="space-y-4">
@@ -389,18 +397,15 @@ export function SessionView({
                   </div>
                 </div>
 
-                {turnReplies.map((reply) => (
-                  <div
-                    key={reply.turn}
-                    className="rounded-2xl border px-5 py-4"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-subtle)',
-                    }}
-                  >
-                    <MarkdownView content={reply.content} />
-                  </div>
-                ))}
+                {turnTimeline.length > 0 ? (
+                  <TimelineFeed turns={turnTimeline} />
+                ) : (
+                  fallbackReplies.map((reply) => (
+                    <div key={reply.turn} className="px-1 text-[14px] leading-relaxed">
+                      <MarkdownView content={reply.content} />
+                    </div>
+                  ))
+                )}
               </div>
             );
           })}

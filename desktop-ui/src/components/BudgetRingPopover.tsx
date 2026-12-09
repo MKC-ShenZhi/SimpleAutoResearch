@@ -65,8 +65,18 @@ export function BudgetRingPopover({
 
   const tokenPct = tokenLimit && tokenLimit > 0 ? Math.min(100, Math.round((tokenUsed / tokenLimit) * 100)) : 0;
   const callsPct = llmLimit && llmLimit > 0 ? Math.min(100, Math.round((callsUsed / llmLimit) * 100)) : 0;
-  const tokenRemaining = tokenLimit !== null ? Math.max(0, tokenLimit - tokenUsed) : null;
-  const callsRemaining = llmLimit !== null ? Math.max(0, llmLimit - callsUsed) : null;
+  const tokenRemaining =
+    summary.tokenRemaining !== null
+      ? summary.tokenRemaining
+      : tokenLimit !== null
+        ? Math.max(0, tokenLimit - tokenUsed)
+        : null;
+  const callsRemaining =
+    summary.llmRemaining !== null
+      ? summary.llmRemaining
+      : llmLimit !== null
+        ? Math.max(0, llmLimit - callsUsed)
+        : null;
 
   const maxPct = Math.max(tokenPct, callsPct);
   const exhausted =

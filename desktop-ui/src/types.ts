@@ -78,6 +78,22 @@ export interface ResourceEntry {
   reason?: string;
 }
 
+export interface TimelineToolItem {
+  tool: string;
+  status: string;
+  label: string;
+  summary?: string;
+  error?: string;
+  duration_sec?: number | null;
+}
+
+export interface TimelineTurn {
+  turn: number;
+  request_count: number;
+  reply: string;
+  tools: TimelineToolItem[];
+}
+
 export interface TaskSnapshot {
   task: string;
   mode: string;
@@ -97,6 +113,7 @@ export interface TaskSnapshot {
     request_count: number;
     content: string;
   }>;
+  timeline?: TimelineTurn[];
   manifest: {
     session_id?: string;
     topic?: string;

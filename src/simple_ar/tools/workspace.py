@@ -958,14 +958,12 @@ class WorkspaceToolGateway(WorkspaceProcessMixin, WorkspaceProvenanceMixin):
 
     def _search(self, request: _Search, identity: str) -> dict[str, Any]:
         executable = shutil.which("rg")
-        if executable is None:
-            raise ValueError("search_files requires ripgrep (rg) on PATH; no implicit installation or fallback")
         if "\n" in request.query or "\r" in request.query:
             raise ValueError("Search one literal line at a time")
         target = self.resolve(request.path)
         files, seen, visited, skipped_large, has_more = [], 0, 0, 0, False
-        # Enumerate only authorized, non-symlink files. rg receives explicit
-        # filenames, never an unrestricted recursive root or user flags.
+        # Enumerate only authorized, non-symlink files. rg (or Python fallback)
+        # receives explicit filenames, never an unrestricted recursive root.
         walk = os.walk(target, followlinks=False) if target.is_dir() else [(target.parent, [], [target.name])]
         for directory, dirs, names in walk:
             dirs[:] = sorted(d for d in dirs if not _private_name(d)
@@ -1001,6 +999,10 @@ class WorkspaceToolGateway(WorkspaceProcessMixin, WorkspaceProvenanceMixin):
         if not files:
             return {"text": "", "searched_files": 0, "has_more_files": has_more,
                     "skipped_large_files": skipped_large, "next_offset_files": request.offset_files}
+        if executable is None:
+            return self._search_python_fallback(
+                request, files, has_more=has_more, skipped_large=skipped_large, visited=visited
+            )
         argv = [executable, "--no-config", "--fixed-strings", "--line-number", "--with-filename",
                 "--color=never", "--max-count=30", "--max-columns=300", "--max-columns-preview"]
         if not request.case_sensitive:
@@ -1021,4 +1023,61 @@ class WorkspaceToolGateway(WorkspaceProcessMixin, WorkspaceProvenanceMixin):
                 "output_truncated": len(raw) > 12000, "matches_per_file_limit": 30,
                 "returncode": result["returncode"], "stop_reason": result["stop_reason"],
                 "stderr": result["stderr"], "receipt": result["receipt"]}
+
+    def _search_python_fallback(
+        self,
+        request: _Search,
+        files: list[str],
+        *,
+        has_more: bool,
+        skipped_large: int,
+        visited: int,
+    ) -> dict[str, Any]:
+        """Bounded literal-substring search over authorized files when ripgrep is absent."""
+        needle = request.query if request.case_sensitive else request.query.lower()
+        chunks: list[str] = []
+        total_bytes = 0
+        output_truncated = False
+        for file_str in files:
+            try:
+                content = Path(file_str).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            display_path = file_str
+            if not Path(request.path).is_absolute():
+                for alias, root in self.mounts.items():
+                    display_path = display_path.replace(str(root) + os.sep, alias + "/")
+                display_path = display_path.replace("\\", "/")
+            matches_in_file = 0
+            for lineno, line in enumerate(content.splitlines(), start=1):
+                haystack = line if request.case_sensitive else line.lower()
+                if needle in haystack:
+                    matches_in_file += 1
+                    preview = line[:300] + ("..." if len(line) > 300 else "")
+                    entry = f"{display_path}:{lineno}:{preview}\n"
+                    encoded_len = len(entry.encode("utf-8"))
+                    if total_bytes + encoded_len > 12000:
+                        output_truncated = True
+                        break
+                    chunks.append(entry)
+                    total_bytes += encoded_len
+                    if matches_in_file >= 30:
+                        break
+            if output_truncated:
+                break
+        text = "".join(chunks)
+        return {
+            "text": text,
+            "searched_files": len(files),
+            "has_more_files": has_more,
+            "next_offset_files": request.offset_files + len(files),
+            "skipped_large_files": skipped_large,
+            "inventory_truncated": visited > 4096,
+            "output_truncated": output_truncated,
+            "matches_per_file_limit": 30,
+            "returncode": 0 if text else 1,
+            "stop_reason": None,
+            "stderr": "",
+            "search_backend": "python_fallback",
+        }
 

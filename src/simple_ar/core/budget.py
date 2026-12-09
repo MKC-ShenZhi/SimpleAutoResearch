@@ -785,6 +785,7 @@ def budget_pacing_notice(
     alters limits, reservations, permissions, or tool contracts.
     """
     warnings: list[str] = []
+    critical = False
     req_limit = ledger.limits.get("llm_requests")
     if req_limit is not None and req_limit > 0:
         req_rem = ledger.remaining("llm_requests")
@@ -794,6 +795,8 @@ def budget_pacing_notice(
                 warnings.append(
                     f"llm_requests {int(req_rem)}/{int(req_limit)} remaining ({ratio:.0%})"
                 )
+            if req_rem <= 2:
+                critical = True
     tok_limit = ledger.limits.get("total_tokens")
     if tok_limit is not None and tok_limit > 0:
         tok_rem = ledger.remaining("total_tokens")
@@ -803,8 +806,17 @@ def budget_pacing_notice(
                 warnings.append(
                     f"total_tokens {int(tok_rem)}/{int(tok_limit)} remaining ({ratio:.0%})"
                 )
+            if ratio <= 0.10:
+                critical = True
     if not warnings:
         return None
+    if critical:
+        return (
+            "CRITICAL low budget ("
+            + "; ".join(warnings)
+            + "). Call deliver_result NOW with your verified artifacts and honest limitations; "
+            "do NOT start new scripts, extra probes, or another review cycle."
+        )
     return (
         "Low budget watermark ("
         + "; ".join(warnings)
