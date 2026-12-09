@@ -51,7 +51,8 @@ export function ArtifactDrawer({
   // Preview state
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [previewKind, setPreviewKind] = useState<'markdown' | 'text' | 'image' | 'pdf' | 'binary' | null>(null);
+  const [previewKind, setPreviewKind] = useState<'markdown' | 'html' | 'text' | 'image' | 'pdf' | 'binary' | null>(null);
+  const [htmlViewMode, setHtmlViewMode] = useState<'render' | 'source'>('render');
   const [previewText, setPreviewText] = useState('');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [pdfPage, setPdfPage] = useState(1);
@@ -121,6 +122,10 @@ export function ArtifactDrawer({
             objectUrl = URL.createObjectURL(blob);
             setPreviewUrl(objectUrl);
             setPreviewKind('image');
+          } else if (ext === 'html' || ext === 'htm') {
+            setPreviewText(await blob.text());
+            setHtmlViewMode('render');
+            setPreviewKind('html');
           } else if (ext === 'md' || ext === 'markdown') {
             setPreviewText(await blob.text());
             setPreviewKind('markdown');
@@ -247,6 +252,45 @@ export function ArtifactDrawer({
             ) : previewError ? (
               <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-[12.5px] text-rose-400">
                 {previewError}
+              </div>
+            ) : previewKind === 'html' ? (
+              <div className="flex h-full min-h-[70vh] flex-col gap-2">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span style={{ color: 'var(--text-muted)' }}>沙箱隔离渲染（支持内嵌图、表格与数学公式）</span>
+                  <div className="flex items-center rounded-lg border p-0.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <button
+                      type="button"
+                      onClick={() => setHtmlViewMode('render')}
+                      className={`rounded-md px-2 py-0.5 cursor-pointer ${
+                        htmlViewMode === 'render' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      渲染预览
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHtmlViewMode('source')}
+                      className={`rounded-md px-2 py-0.5 cursor-pointer ${
+                        htmlViewMode === 'source' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      源码
+                    </button>
+                  </div>
+                </div>
+                {htmlViewMode === 'render' ? (
+                  <iframe
+                    title={selectedFile.name}
+                    srcDoc={previewText}
+                    sandbox="allow-scripts"
+                    className="min-h-[68vh] w-full flex-1 rounded-xl border bg-white"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  />
+                ) : (
+                  <pre className="whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed">
+                    {previewText}
+                  </pre>
+                )}
               </div>
             ) : previewKind === 'markdown' ? (
               <MarkdownView content={previewText} />
