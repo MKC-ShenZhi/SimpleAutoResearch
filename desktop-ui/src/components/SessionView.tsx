@@ -398,7 +398,10 @@ export function SessionView({
                 </div>
 
                 {turnTimeline.length > 0 ? (
-                  <TimelineFeed turns={turnTimeline} />
+                  <TimelineFeed
+                    turns={turnTimeline}
+                    workerLive={snapshot.worker_live && idx === snapshot.requests.length - 1}
+                  />
                 ) : (
                   fallbackReplies.map((reply) => (
                     <div key={reply.turn} className="px-1 text-[14px] leading-relaxed">
