@@ -11,12 +11,14 @@ import {
   FolderOpen,
   Layers,
   Loader2,
+  PenTool,
   Receipt,
   X,
 } from 'lucide-react';
 import { api } from '../api';
 import type { DeliveryFile, DeliverySnapshot, FileEntry, TaskSnapshot } from '../types';
 import { summarizeResources } from '../utils/resources';
+import { FigureInspectorModal } from './FigureInspectorModal';
 import { MarkdownView } from './MarkdownView';
 
 interface ArtifactDrawerProps {
@@ -54,6 +56,7 @@ export function ArtifactDrawer({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [pdfPage, setPdfPage] = useState(1);
   const [pdfTotal, setPdfTotal] = useState(1);
+  const [figureInspectorOpen, setFigureInspectorOpen] = useState(false);
 
   // Load workspace files when tab === 'files'
   useEffect(() => {
@@ -252,8 +255,28 @@ export function ArtifactDrawer({
                 {previewText}
               </pre>
             ) : previewKind === 'image' && previewUrl ? (
-              <div className="flex flex-col items-center">
+              <div className="flex flex-col items-center gap-3">
+                {selectedFile.mount === 'workspace' && (
+                  <div className="flex w-full justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setFigureInspectorOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-orange-500/40 bg-orange-500/10 px-2.5 py-1 text-[12px] font-medium text-orange-400 hover:bg-orange-500/20 cursor-pointer"
+                    >
+                      <PenTool className="h-3.5 w-3.5" />
+                      <span>圈选修订 / 查看源码与历史版本</span>
+                    </button>
+                  </div>
+                )}
                 <img src={previewUrl} alt={selectedFile.name} className="max-w-full rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }} />
+                {figureInspectorOpen && (
+                  <FigureInspectorModal
+                    task={snapshot.task}
+                    figurePath={selectedFile.path}
+                    currentImageUrl={previewUrl}
+                    onClose={() => setFigureInspectorOpen(false)}
+                  />
+                )}
               </div>
             ) : previewKind === 'pdf' && previewUrl ? (
               <div className="flex flex-col items-center gap-3">

@@ -1,6 +1,8 @@
 import type {
   CreationPreview,
   DeliverySnapshot,
+  FigureAnnotationItem,
+  FigureBundle,
   FileEntry,
   HostProbeResult,
   HostsResponse,
@@ -63,6 +65,32 @@ export const api = {
   getTasks: () => apiGet<TaskListItem[]>('/api/tasks'),
   getTask: (task: string) => apiGet<TaskSnapshot>(`/api/task?task=${encodeURIComponent(task)}`),
   getDelivery: (task: string) => apiGet<DeliverySnapshot>(`/api/delivery?task=${encodeURIComponent(task)}`),
+  getFigures: (task: string) => apiGet<FigureBundle[]>(`/api/figures?task=${encodeURIComponent(task)}`),
+  async fetchFigureRevisionBlob(task: string, figure: string, version: number): Promise<{ blob: Blob; contentType: string }> {
+    const url = `/api/figure-revision?task=${encodeURIComponent(task)}&figure=${encodeURIComponent(figure)}&version=${version}`;
+    const res = await fetch(url, { headers: authHeaders() });
+    if (!res.ok) throw new Error('无法读取该历史版本图表');
+    return {
+      blob: await res.blob(),
+      contentType: res.headers.get('Content-Type') || 'image/png',
+    };
+  },
+  reviseFigure: (
+    task: string,
+    figure: string,
+    items: FigureAnnotationItem[],
+    generatorScript?: string | null
+  ) =>
+    apiPost<{ task: string; message: string }>({
+      op: 'revise_figure',
+      task,
+      figure,
+      generator_script: generatorScript || undefined,
+      items: items.map(({ note, x, y, w, h }) => ({
+        note,
+        ...(x !== undefined && y !== undefined && w !== undefined && h !== undefined ? { x, y, w, h } : {}),
+      })),
+    }),
   getFiles: (task: string, mount: string, path = '') =>
     apiGet<FileEntry[]>(
       `/api/files?task=${encodeURIComponent(task)}&mount=${encodeURIComponent(mount)}&path=${encodeURIComponent(path)}`

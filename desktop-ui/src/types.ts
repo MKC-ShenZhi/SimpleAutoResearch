@@ -206,6 +206,35 @@ export interface HostTelemetry {
   note: string;
 }
 
+export interface FigureRevision {
+  version: number;
+  filename: string;
+  sha256: string;
+  size_bytes: number;
+  created_at: string;
+  note: string;
+}
+
+export interface FigureBundle {
+  figure_id: string;
+  path: string;
+  name: string;
+  mount: string;
+  sha256: string;
+  size_bytes: number;
+  generator_script: string | null;
+  revisions: FigureRevision[];
+}
+
+export interface FigureAnnotationItem {
+  id: string;
+  note: string;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+}
+
 export interface DeliveryFile {
   group: string;
   mount: string;

@@ -247,6 +247,20 @@ class Workspace:
         backend = SSHRemoteBackend(profile)
         return backend.telemetry().to_dict()
 
+    def figures(self, name: str) -> list[dict]:
+        """Discover reproducible figure bundles (image + generator script + revisions)."""
+        from simple_ar.report.figure_bundle import discover_figure_bundles
+
+        root = self.task(name)
+        return discover_figure_bundles(root)
+
+    def figure_revision_download(self, name: str, figure_path: str, version: int) -> tuple[Path, bytes]:
+        """Serve archived bytes for a specific historical figure revision."""
+        from simple_ar.report.figure_bundle import read_figure_revision_bytes
+
+        root = self.task(name)
+        return read_figure_revision_bytes(root, figure_path, version)
+
     def creation_defaults(self) -> dict:
         args = native_arguments()
         options = native_creation_options(args)
@@ -666,6 +680,55 @@ class Workspace:
                 if data.get('auto_approve') is True:
                     self.auto_approve.add(name)
             return {'task': name, 'granted': sorted(changes)}
+        if op == 'revise_figure':
+            from simple_ar.report.figure_bundle import (
+                build_figure_revision_feedback,
+                discover_figure_bundles,
+                snapshot_figure_revision,
+            )
+
+            root = self.task(name)
+            figure_path = str(data.get('figure') or '').strip()
+            items = data.get('items')
+            if not figure_path or not isinstance(items, list) or not items:
+                raise ValueError('请提供目标图表路径及至少一条修订意见。')
+            bundles = discover_figure_bundles(root)
+            matched = next((b for b in bundles if b['path'] == figure_path or f"workspace/{b['path']}" == figure_path), None)
+            generator_script = matched['generator_script'] if matched else data.get('generator_script')
+            snapshot_entry = snapshot_figure_revision(
+                root, figure_path, note='; '.join(str(it.get('note', '')).strip() for it in items[:3])
+            )
+            feedback_text = build_figure_revision_feedback(
+                figure_path,
+                generator_script=generator_script,
+                items=items,
+            )
+            submission_id = str(data.get('submission_id') or f'figrev-{secrets.token_hex(6)}')
+            for path in ('session_manifest.json', 'actions.json',
+                         'tools/submissions/feedback.json', 'tools/submissions/.feedback.lock'):
+                bounded(root / path, root)
+            receipt = ToolApplication.submit_feedback(
+                root,
+                submission_id=submission_id,
+                feedback=feedback_text,
+                independent_review_required=data.get('independent_review_required'),
+            )
+            result = {
+                'task': name,
+                'figure': figure_path,
+                'archived_revision': snapshot_entry,
+                'submission': receipt,
+                'message': f"已归档当前版本为 v{snapshot_entry['version']} 并提交图表修订请求",
+            }
+            with self.lock:
+                if receipt['status'] != 'applied' and not any(thread.is_alive() for thread, _ in self.workers.values()):
+                    try:
+                        self.validate_sources(root)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass
+                    else:
+                        self.dispatch(name, root, {'submission_id': submission_id})
+            return result
         if op == 'feedback':
             root = self.task(name)
             for path in ('session_manifest.json', 'actions.json',
@@ -916,6 +979,12 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
                     self.send(200, workspace.snapshot(q['task']))
                 elif url.path == '/api/delivery':
                     self.send(200, workspace.delivery(q['task']))
+                elif url.path == '/api/figures':
+                    self.send(200, workspace.figures(q['task']))
+                elif url.path == '/api/figure-revision':
+                    p, raw = workspace.figure_revision_download(q['task'], q['figure'], int(q['version']))
+                    kind = mimetypes.guess_type(p.name)[0] or 'application/octet-stream'
+                    self.send(200, raw, kind)
                 elif url.path == '/api/source-preview':
                     self.send(200, workspace.source_preview(q['task'], q['mount'], q.get('path', '')))
                 elif url.path == '/api/files':
@@ -972,7 +1041,7 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
             except PermissionError:
                 self.send(403, {'error': 'Local host/origin/session protection rejected request'})
             except ValueError as exc:
-                if op in {'save_model_profile', 'set_models_config_path', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task'} and str(exc):
+                if op in {'save_model_profile', 'set_models_config_path', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task', 'revise_figure'} and str(exc):
                     self.send(400, {'error': public_text(str(exc))})
                 else:
                     self.send(400, {'error': 'Action rejected; check confirmation, caps, current proposal and original task records'})
