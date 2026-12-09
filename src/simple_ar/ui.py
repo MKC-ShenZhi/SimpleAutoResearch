@@ -821,14 +821,7 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
         def do_GET(self):
             try:
                 url = urlsplit(self.path)
-                if url.path in {'/', '/app.js', '/style.css'}:
-                    if self.headers.get('Host') != self.server.authority:
-                        raise PermissionError
-                    filename = {'/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css'}[url.path]
-                    self.send(200, (Path(__file__).parent / 'ui_assets' / filename).read_bytes(),
-                              mimetypes.guess_type(filename)[0] or 'text/plain')
-                    return
-                if url.path == '/desktop' or url.path.startswith('/desktop/'):
+                if url.path == '/' or url.path == '/desktop' or url.path.startswith('/desktop/'):
                     if self.headers.get('Host') != self.server.authority:
                         raise PermissionError
                     assets_root = (Path(__file__).parent / 'desktop_assets').resolve()
@@ -944,7 +937,7 @@ def main():
     workspace = Workspace(args.project_root.absolute(), [p.absolute() for p in args.read_root],
                           args.task_root.absolute())
     httpd = server(workspace, args.port)
-    print(f'Open {httpd.origin}/#{httpd.session_token}', flush=True)
+    print(f'Open {httpd.origin}/desktop/#{httpd.session_token}', flush=True)
     print('Keep this process alive. Stop requests wait for action boundaries; no provider cancellation.', flush=True)
     try:
         httpd.serve_forever()

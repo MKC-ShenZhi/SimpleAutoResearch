@@ -14,6 +14,7 @@ import sys
 import threading
 import webbrowser
 
+from simple_ar.runtime.app_paths import resolve_app_paths
 from simple_ar.ui import Workspace, server
 
 
@@ -77,7 +78,12 @@ def _load_project_env(project_root: Path) -> None:
     if env_file.is_file():
         load_dotenv(env_file, override=False)
     if not os.environ.get("SIMPLE_AR_MODELS_CONFIG", "").strip():
-        for candidate in (project_root / ".local" / "models.toml", project_root / "models.toml"):
+        app_paths = resolve_app_paths(project_root)
+        for candidate in (
+            app_paths.config_dir / "models.toml",
+            project_root / ".local" / "models.toml",
+            project_root / "models.toml",
+        ):
             if candidate.is_file():
                 os.environ["SIMPLE_AR_MODELS_CONFIG"] = str(candidate.resolve())
                 break
@@ -184,8 +190,11 @@ def run(project_root: Path, read_roots: list[Path], task_root: Path, *, browser:
     window.events.shown += on_shown
     window.events.closing += on_closing
 
+    app_paths = resolve_app_paths(resolved_project).ensure_dirs()
+    os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", str(app_paths.webview_cache_dir))
+
     try:
-        webview.start(debug=False, icon=icon_arg)
+        webview.start(debug=False, icon=icon_arg, storage_path=str(app_paths.webview_cache_dir))
     finally:
         _shutdown_workspace(httpd, workspace)
         # Ensure no lingering non-daemon threads keep pythonw.exe alive on Windows.

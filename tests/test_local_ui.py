@@ -505,177 +505,7 @@ class LocalWorkspaceTests(unittest.TestCase):
             self.assertEqual(migrated._creation_declarations['reuse_origin']['version'], 1)
             self.assertIsNone(migrated.from_session)
 
-    def test_browser_drafts_are_task_scoped_and_dispatch_is_never_replayed(self):
-        # Execute the shipped state/action helpers without a browser or model.
-        # Full DOM, polling and page rendering remain browser acceptance work.
-        node = shutil.which('node')
-        if node is None:
-            self.skipTest('Node is required for browser state regression')
-        from simple_ar import ui
-        source = (Path(ui.__file__).parent / 'ui_assets/app.js').read_text(encoding='utf-8')
-        helpers = source[source.index('let selected ='):source.index('const pretty =')]
-        dispatch = source[source.index('async function action('):source.index('function confirmationControls()')]
-        creation = source[source.index("$('createForm').onsubmit ="):source.index("$('resume').onclick =")]
-        mode = source[source.index('function creationMode()'):source.index('async function refresh()')]
-        script = r"""
-const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const elements = new Map();
-const $ = id => {
-  if (!elements.has(id)) elements.set(id, {value: '', checked: false, hidden: false,
-    type: ['network', 'execution'].includes(id) ? 'checkbox' : 'text',
-    replaceChildren() { this.value = ''; }});
-  return elements.get(id);
-};
-const storage = new Map();
-const sessionStorage = {setItem: (key, value) => storage.set(key, value)};
-let messages = [], requests = [], finish, finishRefresh;
-let reviews = [];
-function reviewAction(title, op, extra, facts) { reviews.push({title, op, extra, facts}); }
-function notice(message) { messages.push(message); }
-function confirmationControls() {}
-async function refresh() {
-  await new Promise(resolve => { finishRefresh = resolve; });
-  throw Error('read unavailable');
-}
-function json(path, data) {
-  requests.push(data);
-  return new Promise(resolve => { finish = resolve; });
-}
-""" + helpers + dispatch + creation + mode + r"""
-(async () => {
-  viewKey = 'workspace-one';
-  $('goal').value = 'Keep my research question';
-  $('materials').value = '/approved/materials';
-  $('taskConfig').value = '/approved/task.toml';
-  $('network').checked = true;
-  selectTask('alpha');
-  $('feedback').value = 'Revise the figure and caption';
-  $('feedbackReview').value = 'required';
-  $('switchReason').value = 'Existing authorization';
-  $('mount').value = 'source0'; folder = 'measurements';
-  previewTarget = {mount: 'workspace', path: 'figures/plot.png', name: 'plot.png'};
-  $('rememberExecution').checked = true;
-  selectTask('beta');
-  assert.equal($('rememberExecution').checked, false);
-  assert.equal($('feedback').value, '');
-  assert.equal($('feedbackReview').value, '');
-  assert.equal(folder, '');
-  $('feedback').value = 'Other project feedback';
-  selectTask('alpha');
-  assert.equal($('feedback').value, 'Revise the figure and caption');
-  assert.equal($('feedbackReview').value, 'required');
-  assert.equal(folder, 'measurements');
-  assert.equal($('mount').value, ''); // Rebound only after owner snapshot.
-  assert.equal(view.tasks.alpha.mount, 'source0');
-  assert.equal(previewTarget.path, 'figures/plot.png');
-  assert.equal(view.tasks.beta.feedback, 'Other project feedback');
-  assert.equal(view.create.goal, 'Keep my research question');
-  assert.equal(view.create.network, true);
-  assert.equal(view.create.taskConfig, '/approved/task.toml');
-  assert.equal(requests.length, 0); // Selecting/recovering a view never runs work.
-  const saved = JSON.parse(storage.get(viewKey));
-  view = saved;
-  selectTask(view.selected, false);
-  assert.equal($('feedback').value, 'Revise the figure and caption');
-  const first = action('feedback', {feedback: $('feedback').value, independent_review_required: true});
-  await action('feedback', {feedback: 'double click'});
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].task, 'alpha');
-  assert.equal(requests[0].independent_review_required, true);
-  assert.equal(typeof requests[0].submission_id, 'string');
-  selectTask('beta');
-  finish({task: 'alpha', message: 'accepted'});
-  await new Promise(resolve => setImmediate(resolve));
-  await action('resume');
-  assert.equal(requests.length, 1); // Still locked while awaiting owner state.
-  finishRefresh();
-  assert.equal((await first).task, 'alpha');
-  assert.equal(selected, 'beta'); // A late reply cannot redirect the user.
-  assert.equal(requests.length, 1); // Failed refresh never repeats dispatch.
-  assert.ok(messages.some(text => text.includes('服务器已接受操作')));
-  assert.equal(actionSending, false);
-  assert.equal(view.tasks.alpha.feedback, 'Revise the figure and caption');
-  assert.equal(view.tasks.alpha.submission.submission_id, requests[0].submission_id);
-  selected = '';
-  $('taskConfig').value = '/approved/task.toml';
-  creationMode();
-  assert.equal($('plainCreation').disabled, true);
-  const previewing = $('createForm').onsubmit({preventDefault() {}});
-  assert.equal(requests.length, 2);
-  assert.deepEqual(requests[1], {op: 'preview_create', task_config: '/approved/task.toml'});
-  await $('createForm').onsubmit({preventDefault() {}});
-  assert.equal(requests.length, 2);
-  $('taskConfig').value = '/edited/task.toml';
-  finish({preview_id: 'owner-seal', goal: 'Effective goal', extensions: [], access: {}, limits: {}});
-  await previewing;
-  assert.equal(reviews.length, 1);
-  assert.deepEqual(reviews[0].extra, {task_config: '/approved/task.toml', preview_id: 'owner-seal', confirmed: true});
-  assert.match(Object.values(reviews[0].facts).join(' '), /宿主机 OS 权限/);
-  assert.equal(requests.length, 2); // Preview itself never dispatches creation.
-  $('taskConfig').value = '';
-  creationMode();
-  assert.equal($('plainCreation').disabled, false);
-})().catch(error => { console.error(error); process.exitCode = 1; });
-"""
-        result = subprocess.run([node, '-e', script], capture_output=True, text=True,
-            encoding='utf-8', timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_files_load_while_delivery_projection_is_pending(self):
-        node = shutil.which('node')
-        if node is None:
-            self.skipTest('Node is required for browser state regression')
-        from simple_ar import ui
-        source = (Path(ui.__file__).parent / 'ui_assets/app.js').read_text(encoding='utf-8')
-        functions = source[source.index('async function refresh()'):source.index('async function previewFile(')]
-        script = r"""
-const assert = require('node:assert/strict');
-const elements = new Map();
-const $ = id => {
-  if (!elements.has(id)) elements.set(id, {id, value: '', options: [], textContent: '',
-    replaceChildren() { this.options = []; this.value = ''; },
-    append(child) { if (this.id === 'mount') this.options.push(child); }});
-  return elements.get(id);
-};
-const document = {createElement: () => ({value: '', disabled: false, textContent: ''})};
-const pretty = value => JSON.stringify(value);
-let selected = 'alpha', snapshot = null, folder = '', viewEpoch = 1, refreshSequence = 0;
-let listingKey = '', deliveryKey = '', previewURL = '', previewTarget = null;
-let view = {tasks: {alpha: {}}}, requests = [], releaseDelivery, notices = [];
-const task = {task: 'alpha', mode: 'saved', manifest: {session_id: 'alpha', topic: 'Goal',
-  status: 'completed', updated_at: ''}, saved_connections: {}, sources: ['source0'],
-  source_access: {source0: true}, resources: {limits: {}, remaining: {}, unknown_dimensions: []}};
-const query = (path, args) => ({path, args});
-function notice(message) { notices.push(message); }
-function renderActivity() {}
-function confirmationControls() {}
-function paragraph() {}
-async function json(value) {
-  const path = typeof value === 'string' ? value : value.path;
-  if (path === '/api/tasks') return [];
-  if (path === '/api/task') return task;
-  if (path === '/api/delivery') return new Promise(resolve => { releaseDelivery = resolve; });
-  if (path === '/api/files') { requests.push(value.args); return []; }
-  throw Error('Unexpected request ' + path);
-}
-""" + functions + r"""
-(async () => {
-  const loading = refresh();
-  while (!releaseDelivery) await new Promise(resolve => setImmediate(resolve));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal($('mount').value, 'workspace');
-  assert.deepEqual(requests, [{task: 'alpha', mount: 'workspace', path: ''}]);
-  assert.deepEqual(notices, []);
-  releaseDelivery({current: true, label: 'Saved', summary: '', versions: [], files: [], unresolved: []});
-  await loading;
-})().catch(error => { console.error(error); process.exitCode = 1; });
-"""
-        result = subprocess.run([node, '-e', script], capture_output=True, text=True,
-            encoding='utf-8', timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_text_only_recipient_rendering_keeps_task_loading_available(self):
+    def test_text_only_recipient_profile_projection_reports_none_for_code(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             catalog = root / 'models.toml'
@@ -690,30 +520,6 @@ async function json(value) {
             self.assertTrue(profile['default'])
             self.assertIsNone(profile['recipients']['code'])
             self.assertEqual(profile['recipients']['writing']['model'], 'fake-text')
-            node = shutil.which('node')
-            if node is None:
-                self.skipTest('Node is required for the recipient JavaScript regression')
-            from simple_ar import ui
-            source = (Path(ui.__file__).parent / 'ui_assets/app.js').read_text(encoding='utf-8')
-            # Execute the real renderer with its minimal DOM contract. A null
-            # recipient must not throw before the following refresh is reached.
-            renderer = source[source.index('function recipient()'):source.index('function effectiveAccess()')]
-            script = """
-const assert = require('node:assert/strict');
-const metadata = {profiles: [JSON.parse(process.argv[1])]};
-const elements = {profile: {value: metadata.profiles[0].selector}, recipient: {textContent: ''}};
-const $ = id => elements[id];
-""" + renderer + """
-let refreshed = false;
-recipient(); refreshed = true;
-assert.equal(refreshed, true);
-assert.match(elements.recipient.textContent, /code → 不可用/);
-assert.match(elements.recipient.textContent, /task → fake-text/);
-assert.match(elements.recipient.textContent, /writing → fake-text/);
-"""
-            result = subprocess.run([node, '-e', script, json.dumps(profile)],
-                capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_prepared_approval_shows_owner_bound_command_and_rejects_changed_inputs(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -925,20 +731,11 @@ assert.match(elements.recipient.textContent, /writing → fake-text/);
             try:
                 status, page = request('/')
                 self.assertEqual(status, 200)
-                self.assertIn(b'id="confirmation"', page)
-                self.assertIn(b'id="confirmationCancel"', page)
-                self.assertIn(b'id="confirmationSubmit"', page)
-                status, script = request('/app.js')
+                self.assertIn(b'<div id="root"></div>', page)
+                self.assertIn(b'/desktop/assets/', page)
+                status, desktop_page = request('/desktop/')
                 self.assertEqual(status, 200)
-                self.assertNotRegex(script.decode('utf-8'), r'\bconfirm\s*\(')
-                # Static sink/wiring constraints only: these do not execute JS
-                # or establish browser rendering/XSS behavior. Verify DOM on server.
-                source = script.decode('utf-8')
-                self.assertNotIn('innerHTML', source)
-                self.assertIn("paragraph($('delivery'), diagnostic, 'receipt')", source)
-                self.assertIn("delivery.current ? '当前请求交付'", source)
-                self.assertIn("row.observed.returncode !== 0", source)
-                self.assertIn('执行失败（原工具回执状态：', source)
+                self.assertEqual(desktop_page, page)
                 self.assertEqual(request('/api/tasks', authenticated=False)[0], 403)
                 self.assertEqual(request('/api/tasks', host='evil.invalid')[0], 403)
                 self.assertEqual(json.loads(request('/api/tasks')[1]),
