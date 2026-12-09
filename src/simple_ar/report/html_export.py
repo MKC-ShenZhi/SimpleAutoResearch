@@ -399,6 +399,21 @@ HTML_THEMES: dict[str, dict[str, str]] = {
 }
 
 
+_YAML_FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
+_YAML_TITLE_RE = re.compile(r'^\s*title\s*:\s*["\']?(.+?)["\']?\s*$', re.MULTILINE)
+
+
+def _strip_yaml_frontmatter(markdown_text: str) -> tuple[str, str | None]:
+    """Strip leading YAML frontmatter from Markdown and return (body, optional title)."""
+    match = _YAML_FRONTMATTER_RE.match(markdown_text)
+    if not match:
+        return markdown_text, None
+    fm_block = match.group(1)
+    title_match = _YAML_TITLE_RE.search(fm_block)
+    fm_title = title_match.group(1).strip() if title_match else None
+    return markdown_text[match.end():], fm_title
+
+
 def export_html_report(
     source_dir: Path,
     output_dir: Path,
@@ -422,6 +437,7 @@ def export_html_report(
     if not source_path.is_file():
         raise ReportExportError(f"Markdown source not found: {source_path}")
     markdown_text = source_path.read_text(encoding="utf-8")
+    markdown_text, fm_title = _strip_yaml_frontmatter(markdown_text)
 
     embedded_images: list[str] = []
 
@@ -435,7 +451,7 @@ def export_html_report(
         )
 
     body_html, inferred_title = _markdown_to_html_body(markdown_text, image_resolver=resolve_img)
-    doc_title = (title or inferred_title or source_path.stem).strip()
+    doc_title = (title or inferred_title or fm_title or source_path.stem).strip()
     katex_block = _KATEX_HEAD if include_katex_cdn else ""
     theme_css = HTML_THEMES[theme]["css"]
     from simple_ar.report.verification_badge import render_badges_html

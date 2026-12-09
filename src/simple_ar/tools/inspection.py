@@ -791,9 +791,11 @@ class InspectionToolGateway(_InspectionEvidenceMixin, _InspectionMessagesMixin):
                 owner_bindings.append({'ignored_empty_opinion_fields': fields})
                 return {key:item for key, item in value.items() if key not in fields}
 
+            from simple_ar.core.payload_sanitize import parse_tool_json_object
+
             for call in calls:
                 function = call['function']
-                arguments = json.loads(function['arguments'])
+                arguments = parse_tool_json_object(function['arguments'])
                 allowed = set(schemas) if shared else read_names | {'record_inspection'}
                 if (call.get('type') != 'function' or not isinstance(arguments, dict)
                         or function['name'] not in allowed):
@@ -819,7 +821,7 @@ class InspectionToolGateway(_InspectionEvidenceMixin, _InspectionMessagesMixin):
             if finals or content_final:
                 # A terminal-only offer has no operation to dispatch. Preserve
                 # the original text receipt; never manufacture native call IDs.
-                value = (final_arguments if final_arguments is not None else parsed[0][1]) if finals else json.loads(content)
+                value = (final_arguments if final_arguments is not None else parsed[0][1]) if finals else parse_tool_json_object(content)
                 if content_final and saved.get('inspection_evidence_policy') in _PRESENTED_EVIDENCE_POLICIES:
                     value = terminal_opinion(value)
                     if saved.get('inspection_evidence_policy') == 'presented.v6':

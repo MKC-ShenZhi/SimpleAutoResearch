@@ -52,6 +52,29 @@ class TestM7AThemesAndBadges(unittest.TestCase):
             self.assertEqual(kinds, {"provenance", "vision", "compute"})
             self.assertNotIn("review", kinds)
 
+    def test_html_export_strips_yaml_frontmatter_and_uses_title(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "report.md").write_text(
+                '---\ntitle: "Controlled Study"\ndate: "2026-12-09"\n---\n\n# Body Heading\n\nContent.\n',
+                encoding="utf-8",
+            )
+            out = Path(tmp) / "out"
+            export_html_report(src, out, include_katex_cdn=False)
+            html_text = (out / "index.html").read_text(encoding="utf-8")
+            self.assertNotIn('title: &quot;Controlled Study&quot;', html_text)
+            self.assertIn("<h1>Body Heading</h1>", html_text)
+
+    def test_parse_tool_json_object_recovers_extra_data_strictly(self) -> None:
+        import json
+        from simple_ar.core.payload_sanitize import parse_tool_json_object
+
+        parsed = parse_tool_json_object('{"verdict": "passed"}{"duplicate": true}')
+        self.assertEqual(parsed, {"verdict": "passed"})
+        with self.assertRaises(json.JSONDecodeError):
+            parse_tool_json_object('{"verdict": ')
+
 
 if __name__ == "__main__":
     unittest.main()

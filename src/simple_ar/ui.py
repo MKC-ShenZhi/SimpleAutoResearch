@@ -987,7 +987,7 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'no-referrer')
             style_src = "style-src 'self' 'unsafe-inline'" if allow_inline_style else "style-src 'self'"
-            self.send_header('Content-Security-Policy', f"default-src 'self'; img-src 'self' blob:; script-src 'self'; {style_src}; object-src 'none'; frame-ancestors 'none'")
+            self.send_header('Content-Security-Policy', f"default-src 'self'; img-src 'self' blob: data:; script-src 'self'; {style_src}; object-src 'none'; frame-ancestors 'none'")
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()

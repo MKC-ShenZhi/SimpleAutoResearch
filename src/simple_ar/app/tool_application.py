@@ -1839,21 +1839,10 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                 context.store, payload, name=call['function']['name']),
                 provenance={'native_result_sha256': native_result_digest(payload)} if not recovering else {})
         try:
+            from simple_ar.core.payload_sanitize import parse_tool_json_object
+
             raw_args = call["function"]["arguments"]
-            try:
-                arguments = json.loads(raw_args)
-            except json.JSONDecodeError as decode_exc:
-                # Some providers append duplicate JSON or trailing text after a
-                # complete JSON object ("Extra data"). Only recover when
-                # raw_decode yields a valid leading dict; never guess or repair.
-                if decode_exc.msg == "Extra data" and isinstance(raw_args, str):
-                    candidate, _ = json.JSONDecoder().raw_decode(raw_args.lstrip())
-                    if isinstance(candidate, dict):
-                        arguments = candidate
-                    else:
-                        raise
-                else:
-                    raise
+            arguments = parse_tool_json_object(raw_args)
             if not isinstance(arguments, dict):
                 raise ValueError("Tool arguments must be an object")
             if (self.operations is None and call['function']['name'] == 'prepare_implementation'

@@ -6,6 +6,7 @@ arguments are never mutated.
 """
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -117,3 +118,20 @@ def fold_warm_observation(
     if not changed:
         return view
     return {**view, "data": folded}
+
+
+def parse_tool_json_object(raw: Any) -> Any:
+    """Parse tool-call JSON arguments with strict leading-object recovery on trailing Extra data.
+
+    Some providers append duplicate JSON or trailing text after a complete JSON
+    object ("Extra data"). Only recover when `raw_decode` yields a valid leading
+    dict; never guess or repair malformed JSON.
+    """
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as decode_exc:
+        if decode_exc.msg == "Extra data" and isinstance(raw, str):
+            candidate, _ = json.JSONDecoder().raw_decode(raw.lstrip())
+            if isinstance(candidate, dict):
+                return candidate
+        raise
