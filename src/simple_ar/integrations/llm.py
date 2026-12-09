@@ -1189,7 +1189,12 @@ class LLMClient:
                 self._budget_ledger.settle(reservation_id,
                     {'llm_requests': 1, 'total_tokens': 0}, actual_source='transport_pre_dispatch',
                     reason='Connection/pool acquisition failed before HTTP dispatch')
-            elif visual and not _is_known_provider_rejection(error):
+            elif _is_known_provider_rejection(error):
+                # Explicit 4xx provider rejection (e.g. 401 auth / 403 / 404 / 400,
+                # excluding 408/429) proves the gateway rejected the request before
+                # billable generation, even though HTTP transport received the 4xx body.
+                self._budget_ledger.release(reservation_id, reason=reason)
+            elif visual:
                 self._budget_ledger.mark_unknown(reservation_id, reason=reason,
                     known_actual={"llm_requests": 1})
             elif _is_budget_consumption_unknown(error):
@@ -1210,9 +1215,6 @@ class LLMClient:
                     actual_source="estimated",
                     reason=reason,
                 )
-            elif _is_known_provider_rejection(error):
-                # Only an explicit rejection justifies releasing the reservation.
-                self._budget_ledger.release(reservation_id, reason=reason)
             else:
                 # An unclassified provider error is not evidence of zero usage.
                 # Do not retry it blindly, but retain its uncertain charge.

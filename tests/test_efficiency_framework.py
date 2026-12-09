@@ -67,6 +67,28 @@ class TestEfficiencyFramework(unittest.TestCase):
         self.assertIn("folded from older turn", folded["data"]["stdout"])
         self.assertLess(len(folded["data"]["stdout"]), 1300)
 
+    def test_known_401_rejection_releases_budget_even_when_http_started(self) -> None:
+        from pathlib import Path
+        import tempfile
+        from simple_ar.core.budget import BudgetLedger
+        from simple_ar.integrations.llm import LLMClient
+
+        class _Fake401(Exception):
+            status_code = 401
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = BudgetLedger({"llm_requests": 5, "total_tokens": 10000}, storage_path=Path(tmp) / "b.json")
+            ledger.reserve("res-401", {"llm_requests": 1, "total_tokens": 500})
+            client = object.__new__(LLMClient)
+            client._budget_ledger = ledger
+            err = _Fake401("Invalid API key")
+            setattr(err, "_simple_ar_request_started", True)
+            client._reconcile_failed_budget_attempt(
+                "res-401", err, reserved_total_tokens=500, visual=True, has_output_cap=False
+            )
+            self.assertEqual(ledger.snapshot()["remaining"]["llm_requests"], 5)
+            self.assertEqual(ledger.snapshot()["unknown_dimensions"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
