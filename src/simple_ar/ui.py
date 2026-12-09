@@ -874,8 +874,11 @@ class Workspace:
         """Launch a local worker under self.lock; no input or task state is owned here."""
         stop = threading.Event()
         run_kwargs = dict(kwargs)
-        if name in self.auto_approve and 'approve' not in run_kwargs and 'approved_execution' not in run_kwargs:
-            run_kwargs['approve'] = lambda _call, _token: True
+        if 'approve' not in run_kwargs:
+            def _dynamic_approve(_call, _token) -> bool:
+                with self.lock:
+                    return name in self.auto_approve
+            run_kwargs['approve'] = _dynamic_approve
 
         def record_progress(message: str) -> None:
             text = public_text(str(message).strip()[:300])
