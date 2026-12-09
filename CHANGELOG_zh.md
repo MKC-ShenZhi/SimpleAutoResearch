@@ -5,6 +5,25 @@
 按日期倒序记录用户可见的新增、优化与修复。
 当前用法见[使用指南](docs/USAGE_zh.md)，案例与限制见[成果展示](docs/showcase/README_zh.md)。
 
+## 2026-12-09
+
+### 新增
+
+- **本地直连远端 SSH / GPU 服务器（`SSHRemoteBackend`）**：新增 `runtime/hosts.py`（`hosts.toml` 主机注册表，支持 `identity_file`、`password_env`、远端只读数据目录 `read_only_mounts` 及单文件回传体积上限 `max_pull_file_mb`）与 `runtime/ssh_backend.py`（OpenSSH / Paramiko 双传输、免 `rsync` 增量压缩同步、远端 `HF_HOME`/`TORCH_HOME`/`PIP_CACHE_DIR` 缓存隔离、实时 `nvidia-smi` 遥测，以及完整的本地 `process_invocation.v1` 回执、SHA-256 哈希溯源与 `BudgetLedger` 记账）。
+- **可复现图表包与画布圈选修订（`FigureBundle`）**：新增 `report/figure_bundle.py`（自动关联绘图脚本、SHA-256 去重不可变历史版本 `v1`/`v2` 归档及结构化修订反馈），并在桌面端新增 `FigureInspectorModal`（支持 `Figure | Code` 切换查看绘图源码、历史版本对比、画布鼠标拖拽画圈批注与一键提交 Agent 改代码重绘）。
+- **纯 Python 无 LaTeX 学术 HTML 导出与沙箱预览**：新增 `report/html_export.py`（单文件 Base64 内嵌图 + KaTeX 公式 + 打印 PDF 样式，零 Pandoc/LaTeX 依赖）、`export_report` 支持 `format="html"`，以及桌面端 `ArtifactDrawer` 内置安全沙箱 `<iframe srcDoc>` 渲染与 `渲染预览 | 源码` 切换。
+- **分角色 `review` 模型路由与长任务可控性**：`models.toml` 新增可选 `routes.review` 独立复审路由（自动回退 `writing` → 主模型）；新增预算水位自控速（`budget_pacing_notice` 含末轮 `CRITICAL` 强收口梯度）、长进程 5s 节流实时进度流（`ThrottledProcessProgress`），以及支持会话中途增授「自动审图（`allow_vision`）」权限。
+
+### 优化
+
+- **桌面工作台交互全面升级**：统一收口至 React 版 `desktop-ui` 并退役旧版 `ui_assets/`；将 `SessionView` 升级为无边框流式时间线（`app/timeline.py` + `TimelineFeed.tsx`），连续工具操作自动合并为单行可展开折叠组；底栏权限按钮收敛为视口钳制防遮挡的 `CapabilitiesPopover` 下拉列表；新增 `RemoteHostPanel`（Host 显存/利用率遥测卡片 + 滚动实时终端分屏）及新建页算力节点选择器与一键 GPU 探针。
+- **系统框架层效率与架构瘦身**：新增 `core/payload_sanitize.py` 在 LLM 观测投影关口无损剥离 `data:image/...;base64,...` 像素乱码（不改磁盘原文与哈希），基于每模型 `context_input_tokens` 动态伸缩冷热观测窗口，强化独立复审增量去重与 `blocking / advisory` 收敛约束；抽象 `ExecutionBackend` 协议与安装路径自包含 `AppPaths`（将 WebView2 缓存锁在项目/安装目录 `data/webview_cache`，杜绝 `%APPDATA%` 污染）；拆分 `workspace.py`（`workspace_process.py`、`workspace_provenance.py`）与 `cli/main.py`（`cli/render.py`），并清理 45 处历史废弃契约标签。
+
+### 修复
+
+- 修复 `BudgetRingPopover` 追加额度（`authorize_remaining`）后未以 `resources.remaining` 实时刷新剩余额度的口径问题，并改为 `fixed` 视口边界钳制定位，彻底解决窄窗或三栏模式下被侧栏遮挡的问题。
+- 为 Windows 下缺少 `ripgrep`（`rg`）的场景补齐 `search_files` 纯 Python 同边界兜底，并为模型偶发输出工具参数尾部多余字符（`JSONDecodeError: Extra data`）增加严格的 `raw_decode` 首对象提取容错。
+
 ## 2026-11-22
 
 ### 新增

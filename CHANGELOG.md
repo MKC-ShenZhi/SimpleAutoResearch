@@ -5,6 +5,25 @@
 User-visible additions, improvements and fixes in reverse chronological order.
 See [Usage](docs/USAGE.md) for current instructions and [Showcase](docs/showcase/README.md) for evidence and limits.
 
+## 2026-12-09
+
+### Added
+
+- **Remote SSH / GPU Execution (`SSHRemoteBackend`)**: added `runtime/hosts.py` (`hosts.toml` host catalog supporting `identity_file`, `password_env`, `read_only_mounts`, and `max_pull_file_mb`) and `runtime/ssh_backend.py` (dual OpenSSH / Paramiko transport, incremental gzipped-tar sync with remote cache isolation `HF_HOME`/`TORCH_HOME`/`PIP_CACHE_DIR`, live `nvidia-smi` GPU telemetry, and durable local `process_invocation.v1` receipts with SHA-256 provenance and `BudgetLedger` settlement).
+- **Reproducible Figure Bundles & Canvas Revision (`FigureBundle`)**: added `report/figure_bundle.py` (automatic generator-script linkage, SHA-256 deduplicated immutable revision snapshots `v1`/`v2` under `tools/figure_revisions/`, and structured revision feedback) and `FigureInspectorModal` in the desktop UI (`Figure | Code` toggle, version history switcher, interactive drag-to-circle region annotations, and one-click revision dispatch).
+- **Pure-Python Academic HTML Export & Sandboxed Preview**: added `report/html_export.py` (self-contained HTML with Base64-embedded figures, KaTeX math, and print-to-PDF CSS requiring zero Pandoc/LaTeX), `format="html"` in `export_report`, and sandboxed `<iframe srcDoc>` rendering with a `Preview | Source` toggle in `ArtifactDrawer`.
+- **Role-Based `review` Model Routing & Ergonomics**: added optional `routes.review` in `models.toml` (falling back cleanly to `writing` → main profile), budget-aware self-pacing (`budget_pacing_notice` with a `CRITICAL` final-turn convergence tier), 5s throttled live process progress streaming (`ThrottledProcessProgress`), and mid-session `allow_vision` permission granting.
+
+### Improved
+
+- **Desktop Workbench UX**: retired legacy `ui_assets/` in favor of the unified React `desktop-ui`; upgraded `SessionView` to a borderless editorial timeline (`app/timeline.py` + `TimelineFeed.tsx`) with compact single-line collapsible tool-action groups; consolidated bottom-bar permission toggles into a viewport-clamped `CapabilitiesPopover`; added `RemoteHostPanel` (Host GPU telemetry card + rolling live SSH terminal) and `NewResearchView` host selector with one-click GPU probing.
+- **System-Level Efficiency & Architecture**: added `core/payload_sanitize.py` to strip oversized inline `data:image/...;base64,...` strings from LLM observation projections without altering disk bytes or hashes, scaled warm-window observation folding dynamically by `ModelProfile.context_input_tokens`, strengthened incremental re-review deduplication and `blocking` vs `advisory` convergence, introduced `ExecutionBackend` + portable `AppPaths` (locking WebView2 cache under install/project `data/webview_cache` with zero `%APPDATA%` writes), and decomposed `workspace.py` (`workspace_process.py`, `workspace_provenance.py`) and `cli/main.py` (`cli/render.py`) while pruning 45 retired contract tags.
+
+### Fixed
+
+- Fixed `BudgetRingPopover` displaying stale/exhausted counts after `authorize_remaining` by using authoritative `resources.remaining`, and switched it to viewport-clamped `fixed` positioning so sidebars never clip it on narrow windows.
+- Added a bounded pure-Python fallback for `search_files` when `ripgrep` (`rg`) is unavailable on Windows, and added strict leading-object `raw_decode` recovery for provider tool-call JSON `Extra data` errors.
+
 ## 2026-11-22
 
 ### Added
