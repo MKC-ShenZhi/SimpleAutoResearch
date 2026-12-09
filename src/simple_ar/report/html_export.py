@@ -364,17 +364,58 @@ def _markdown_to_html_body(markdown_text: str, *, image_resolver: Callable[[str]
     return "\n".join(out), inferred_title
 
 
+HTML_THEMES: dict[str, dict[str, str]] = {
+    "academic_paper": {
+        "label": "Academic Paper",
+        "css": "",
+    },
+    "systematic_review": {
+        "label": "Systematic Review (PRISMA)",
+        "css": (
+            "body { max-width: 940px; }\n"
+            "h1 { color: #0f172a; border-bottom: 2px solid #0284c7; }\n"
+            "h2 { color: #0369a1; }\n"
+            "thead th { background: #f0f9ff; border-top-color: #0284c7; border-bottom-color: #0284c7; }\n"
+        ),
+    },
+    "engineering_rfc": {
+        "label": "Engineering RFC / Evaluation",
+        "css": (
+            'body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", sans-serif; max-width: 960px; }\n'
+            "h1 { border-bottom: 2px solid #18181b; letter-spacing: -0.01em; }\n"
+            "pre { background: #0f172a; color: #e2e8f0; border-color: #1e293b; }\n"
+            "pre code { color: #e2e8f0; }\n"
+            "blockquote { border-left-color: #2563eb; background: #eff6ff; color: #1e3a8a; }\n"
+        ),
+    },
+    "technical_report": {
+        "label": "Technical Report",
+        "css": (
+            'body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", sans-serif; max-width: 920px; }\n'
+            "h1 { border-bottom: 2px solid #059669; }\n"
+            "thead th { background: #ecfdf5; }\n"
+        ),
+    },
+}
+
+
 def export_html_report(
     source_dir: Path,
     output_dir: Path,
     *,
     title: str | None = None,
     body_name: str = "report.md",
+    theme: str = "academic_paper",
+    badges: list[dict[str, Any]] | None = None,
     validate_asset: Callable[[Path], str | None] | None = None,
     resolve_image: Callable[[Path], Path] | None = None,
     include_katex_cdn: bool = True,
 ) -> dict[str, Any]:
     """Export workspace Markdown + referenced images into a standalone academic HTML file."""
+    if theme not in HTML_THEMES:
+        raise ReportExportError(
+            f"Unsupported HTML theme {theme!r}; choose from {', '.join(sorted(HTML_THEMES))}"
+        )
     source_dir = Path(source_dir).resolve()
     output_dir = Path(output_dir).resolve()
     source_path = source_dir / body_name
@@ -396,6 +437,10 @@ def export_html_report(
     body_html, inferred_title = _markdown_to_html_body(markdown_text, image_resolver=resolve_img)
     doc_title = (title or inferred_title or source_path.stem).strip()
     katex_block = _KATEX_HEAD if include_katex_cdn else ""
+    theme_css = HTML_THEMES[theme]["css"]
+    from simple_ar.report.verification_badge import render_badges_html
+
+    badges_html = render_badges_html(badges)
     document = (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
@@ -403,11 +448,12 @@ def export_html_report(
         '  <meta charset="utf-8">\n'
         '  <meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"  <title>{html.escape(doc_title)}</title>\n"
-        f"  <style>\n{_ACADEMIC_CSS}\n  </style>\n"
+        f"  <style>\n{_ACADEMIC_CSS}\n{theme_css}\n  </style>\n"
         + (f"  {katex_block}\n" if katex_block else "")
         + "</head>\n"
         "<body>\n"
         "<article>\n"
+        f"{badges_html}"
         f"{body_html}\n"
         "</article>\n"
         "</body>\n"
@@ -421,6 +467,7 @@ def export_html_report(
         "schema_version": "report_export_html.v1",
         "status": "exported",
         "format": "html",
+        "theme": theme,
         "compiled": False,
         "title": doc_title,
         "source": body_name,

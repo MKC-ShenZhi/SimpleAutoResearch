@@ -248,6 +248,9 @@ class InspectionToolGateway(_InspectionEvidenceMixin, _InspectionMessagesMixin):
                    'or minor wording tweaks) into required findings; if no established contradiction remains, '
                    'return no required findings so delivery can converge cleanly.'
                    if 'revision_sources' in saved else '')
+                + ' Transient conversational check-ins or status inquiries in user_requests (e.g., asking what is '
+                  'currently blocked) are process dialogue, not mandatory sections of the final deliverable; '
+                  'do not reject a delivery for omitting them once answered in the session.'
             )
         if saved.get('execution_protocol') in _SHARED_EXECUTION_PROTOCOLS:
             contract = (_DELIVERY_SYSTEM if self._delivery_scope(saved) else

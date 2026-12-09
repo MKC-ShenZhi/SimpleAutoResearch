@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
   Archive,
+  Check,
   FolderOpen,
   Moon,
   PanelLeftClose,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -22,6 +24,7 @@ interface SidebarProps {
   onToggleTheme: () => void;
   onNewResearch: () => void;
   onSelectTask: (task: string) => void;
+  onRenameTask?: (task: string, title: string) => Promise<void>;
   onArchiveTask: (task: string) => Promise<void>;
   onDeleteTask: (task: string) => Promise<void>;
   onOpenSettings: () => void;
@@ -60,6 +63,7 @@ export function Sidebar({
   onToggleTheme,
   onNewResearch,
   onSelectTask,
+  onRenameTask,
   onArchiveTask,
   onDeleteTask,
   onOpenSettings,
@@ -68,6 +72,14 @@ export function Sidebar({
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [editingTask, setEditingTask] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState('');
+
+  const shortTitle = (item: TaskListItem) => {
+    if (item.display_title?.trim()) return item.display_title.trim();
+    const raw = (item.topic || item.task).trim().split(/[\r\n。！？.!?]/)[0].trim();
+    return raw.length > 34 ? `${raw.slice(0, 34)}…` : raw || item.task;
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -220,12 +232,40 @@ export function Sidebar({
                       <span className={`relative inline-flex h-2 w-2 rounded-full ${st.color}`} />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div
-                        className="truncate text-[13px] font-medium leading-snug"
-                        style={{ color: selected ? 'var(--text-primary)' : 'var(--text-secondary)' }}
-                      >
-                        {item.topic || item.task}
-                      </div>
+                      {editingTask === item.task ? (
+                        <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            autoFocus
+                            value={titleDraft}
+                            onChange={(e) => setTitleDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void onRenameTask?.(item.task, titleDraft.trim()).finally(() => setEditingTask(null));
+                              } else if (e.key === 'Escape') {
+                                setEditingTask(null);
+                              }
+                            }}
+                            className="w-full rounded border bg-zinc-900 px-1.5 py-0.5 text-[12.5px] text-zinc-100 outline-none"
+                            style={{ borderColor: 'var(--border-strong)' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void onRenameTask?.(item.task, titleDraft.trim()).finally(() => setEditingTask(null))}
+                            className="rounded p-0.5 text-emerald-400 hover:bg-white/10 cursor-pointer"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div
+                          className="truncate text-[13px] font-medium leading-snug"
+                          title={item.topic || item.task}
+                          style={{ color: selected ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+                        >
+                          {shortTitle(item)}
+                        </div>
+                      )}
                       <div className="mt-0.5 flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         <span className="shrink-0 whitespace-nowrap">{st.label}</span>
                         <span className="shrink-0">·</span>
@@ -236,6 +276,20 @@ export function Sidebar({
 
                   {item.task !== '.' && !item.worker_live && (
                     <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                      {onRenameTask && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingTask(item.task);
+                            setTitleDraft(item.display_title || shortTitle(item));
+                          }}
+                          title="重命名会话标题"
+                          className="rounded p-1 hover:bg-white/10 cursor-pointer"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

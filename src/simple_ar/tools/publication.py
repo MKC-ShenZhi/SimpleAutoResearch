@@ -918,11 +918,14 @@ class PublicationToolGateway:
 
                 try:
                     if request.format == 'html':
+                        from simple_ar.report.verification_badge import collect_verification_badges
+
                         manifest = export_html_report(
                             render_source.parent,
                             output,
                             title=request.title or None,
                             body_name=source.name,
+                            badges=collect_verification_badges(self.root),
                             validate_asset=validate_asset,
                             **({'resolve_image': resolve_image}
                                if binding.get('image_binding_version') == 2 else {}),

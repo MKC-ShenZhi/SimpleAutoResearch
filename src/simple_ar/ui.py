@@ -82,6 +82,8 @@ class Workspace:
         self.tasks.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.workers: dict[str, tuple[threading.Thread, threading.Event]] = {}
+        from simple_ar.app.worker_pool import SessionWorkerPool
+        self.pool = SessionWorkerPool(self.lock, self.workers, max_concurrent=4)
         self.errors: dict[str, str] = {}
         self.live_progress: dict[str, dict[str, Any]] = {}
         self.auto_approve: set[str] = set()
@@ -165,8 +167,23 @@ class Workspace:
             path=str(path),
             catalog_sha256=hashlib.sha256(raw).hexdigest(),
             default_text=default_text,
+            routes=dict(catalog.routes) if catalog else {},
             profiles=items,
         )
+
+    def save_model_routes(self, data: dict) -> dict:
+        from simple_ar.integrations.model_settings import read_settings, save_routes, settings_path
+
+        path = settings_path()
+        raw, _ = read_settings(path)
+        expected_sha = data.get('catalog_sha256')
+        if expected_sha and hashlib.sha256(raw).hexdigest() != expected_sha:
+            raise ValueError('模型目录已变化，请刷新设置后重试。')
+        routes = data.get('routes')
+        if not isinstance(routes, dict):
+            raise ValueError('路由配置格式无效。')
+        save_routes(path, raw, routes=routes)
+        return dict(settings=self.model_settings(), profiles=self.profiles())
 
     def save_model_profile(self, data: dict) -> dict:
         from simple_ar.integrations.model_settings import read_settings, save_profile, settings_path
@@ -423,11 +440,22 @@ class Workspace:
         tasks, _ = discover_project_tasks(self.tasks)
         with self.lock:
             live = {name for name, (thread, _) in self.workers.items() if thread.is_alive()}
-        return [
-            dict(task=(name := '.' if task.path == self.tasks else task.path.name),
-                 topic=task.goal, status=task.status, **({'worker_live': True} if name in live else {}))
-            for task in tasks
-        ]
+        rows = []
+        for task in tasks:
+            name = '.' if task.path == self.tasks else task.path.name
+            entry: dict = dict(task=name, topic=task.goal, status=task.status)
+            if name in live:
+                entry['worker_live'] = True
+            try:
+                manifest_path = task.path / 'session_manifest.json'
+                if manifest_path.is_file():
+                    custom = str(json.loads(manifest_path.read_text(encoding='utf-8')).get('display_title') or '').strip()
+                    if custom:
+                        entry['display_title'] = custom
+            except Exception:
+                pass
+            rows.append(entry)
+        return rows
 
     def validate_sources(self, root: Path) -> None:
         config = self.record(root, 'actions.json')['config']
@@ -501,6 +529,8 @@ class Workspace:
                     result['review'] = recorded_delivery_review(reader)
                 except (OSError, ValueError, KeyError, TypeError):
                     result['review_notice'] = '检查意见记录不可核对；不推断检查结果。'
+                from simple_ar.report.verification_badge import collect_verification_badges
+                result['verification_badges'] = collect_verification_badges(root)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 result['diagnostic'] = public_text(str(exc))
             return result
@@ -623,8 +653,27 @@ class Workspace:
         name = data.get('task', '')
         if op == 'save_model_profile':
             return self.save_model_profile(data)
+        if op == 'save_model_routes':
+            return self.save_model_routes(data)
         if op == 'set_models_config_path':
             return self.set_models_config_path(data)
+        if op == 'rename_task':
+            from simple_ar.core.artifacts import read_json, write_json
+
+            root = self.task(name)
+            manifest_path = root / 'session_manifest.json'
+            if not manifest_path.is_file():
+                raise ValueError('目标不是有效的会话目录。')
+            title = str(data.get('title') or '').strip()
+            if len(title) > 120:
+                raise ValueError('会话标题不能超过 120 个字符。')
+            manifest = read_json(manifest_path)
+            if title:
+                manifest['display_title'] = title
+            else:
+                manifest.pop('display_title', None)
+            write_json(manifest_path, manifest)
+            return {'task': name, 'display_title': title or None}
         if op == 'set_auto_approve':
             root = self.task(name)
             enabled = data.get('auto_approve') is True
@@ -662,8 +711,7 @@ class Workspace:
         if op == 'grant_access':
             root = self.task(name)
             with self.lock:
-                if any(t.is_alive() for t, _ in self.workers.values()):
-                    raise ValueError('任务正在运行，请先暂停再调整权限。')
+                self.pool.ensure_can_mutate(name)
                 self.validate_sources(root)
                 changes = {}
                 if data.get('allow_execution') is True:
@@ -723,7 +771,7 @@ class Workspace:
                 'message': f"已归档当前版本为 v{snapshot_entry['version']} 并提交图表修订请求",
             }
             with self.lock:
-                if receipt['status'] != 'applied' and not any(thread.is_alive() for thread, _ in self.workers.values()):
+                if receipt['status'] != 'applied' and not self.pool.is_live(name) and self.pool.live_count() < self.pool.max_concurrent:
                     try:
                         self.validate_sources(root)
                     except (OSError, ValueError, KeyError, TypeError):
@@ -745,8 +793,10 @@ class Workspace:
             with self.lock:
                 if receipt['status'] == 'applied':
                     result['message'] = 'Feedback was already adopted; no duplicate execution dispatched'
-                elif any(thread.is_alive() for thread, _ in self.workers.values()):
+                elif self.pool.is_live(name):
                     result['message'] += '; use resume if this task has no active worker'
+                elif self.pool.live_count() >= self.pool.max_concurrent:
+                    result['message'] += '; max concurrent workers reached, resume when a slot frees'
                 else:
                     try:
                         self.validate_sources(root)
@@ -763,8 +813,11 @@ class Workspace:
                 worker[1].set()
             return {'message': 'Stop requested at next action boundary; provider/process not cancelled'}
         with self.lock:
-            if any(t.is_alive() for t, _ in self.workers.values()):
-                raise ValueError('Wait for the current local worker before mutating tasks')
+            if op in {'preview_create', 'create'}:
+                if self.pool.live_count() >= self.pool.max_concurrent:
+                    raise ValueError(f'已达到最大并行会话上限（{self.pool.max_concurrent}），请先等待或暂停一个会话。')
+            else:
+                self.pool.ensure_can_mutate(name)
             if op == 'preview_create':
                 return self.preview_creation(data)
             if op == 'create':
@@ -872,6 +925,12 @@ class Workspace:
 
     def dispatch(self, name: str, root: Path, kwargs: dict) -> None:
         """Launch a local worker under self.lock; no input or task state is owned here."""
+        self.pool.ensure_can_dispatch(name)
+        try:
+            host_id = (read_json(root / 'actions.json').get('config') or {}).get('execution_host')
+            self.pool.register_host(name, host_id if isinstance(host_id, str) else None)
+        except Exception:
+            self.pool.register_host(name, None)
         stop = threading.Event()
         run_kwargs = dict(kwargs)
         if 'approve' not in run_kwargs:
@@ -1046,7 +1105,7 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
             except PermissionError:
                 self.send(403, {'error': 'Local host/origin/session protection rejected request'})
             except ValueError as exc:
-                if op in {'save_model_profile', 'set_models_config_path', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task', 'revise_figure'} and str(exc):
+                if op in {'save_model_profile', 'save_model_routes', 'set_models_config_path', 'rename_task', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task', 'revise_figure'} and str(exc):
                     self.send(400, {'error': public_text(str(exc))})
                 else:
                     self.send(400, {'error': 'Action rejected; check confirmation, caps, current proposal and original task records'})

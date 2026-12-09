@@ -359,7 +359,7 @@ _TOOLS = {
     "run_process": (_Run, "Execute an argv without a shell in the workspace. Bare python/python3 use the task interpreter; its directory leads the filtered PATH for child commands. Use sys.executable for portable Python children. Declare known existing inputs and generated outputs when their relationship matters for reuse or publication; a script created by this command is an output, not a pre-existing input. Execution alone does not verify the result.", "execution"),
     "deliver_result": (DeliveryRequest, "Deliver actual workspace artifacts and optional retained task-evidence references; name unresolved work honestly.", "plan"),
     "review_result": (DeliveryRequest, "Submit a usable candidate and its actual completion claim for independent checking before final delivery. This does not finish the task. Keep the same claim and artifacts when delivering to reuse an applicable opinion; revise only affected work after findings.", "plan"),
-    "ask_user": (_Question, "Ask a concentrated question only when needed to proceed; pause with all work preserved.", "plan"),
+    "ask_user": (_Question, "Ask a concentrated question only when needed to proceed, or report current status/blockers and pause when the user's latest feedback is a status inquiry awaiting next instructions; all work is preserved.", "plan"),
 }
 def resolve_source_mount(value: Path) -> Path:
     """Admit a new read-only source before configuration or model side effects."""

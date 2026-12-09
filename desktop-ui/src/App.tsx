@@ -158,6 +158,16 @@ export function App() {
             setDrawerOpen(false);
           }}
           onSelectTask={handleSelectTask}
+          onRenameTask={async (task, title) => {
+            try {
+              await api.renameTask(task, title);
+              await loadMetaAndTasks();
+              if (activeTask === task) await loadActiveSession(task);
+              notify('会话标题已更新');
+            } catch (err) {
+              notify(err instanceof Error ? err.message : '重命名失败', 'error');
+            }
+          }}
           onArchiveTask={handleArchiveTask}
           onDeleteTask={handleDeleteTask}
           onOpenSettings={() => {

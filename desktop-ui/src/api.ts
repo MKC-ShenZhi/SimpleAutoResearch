@@ -196,6 +196,20 @@ export const api = {
       confirmed: true,
     }),
 
+  renameTask: (task: string, title: string) =>
+    apiPost<{ task: string; display_title: string | null }>({
+      op: 'rename_task',
+      task,
+      title,
+    }),
+
+  saveModelRoutes: (catalogSha256: string, routes: Record<string, string>) =>
+    apiPost<{ settings: ModelSettingsResponse; profiles: ModelProfileSummary[] }>({
+      op: 'save_model_routes',
+      catalog_sha256: catalogSha256,
+      routes,
+    }),
+
   approveExecution: (task: string, token: string, remember: boolean) =>
     apiPost<{ task: string; message: string }>({
       op: 'approve',

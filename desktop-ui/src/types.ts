@@ -39,6 +39,7 @@ export interface MetaResponse {
 export interface TaskListItem {
   task: string;
   topic: string;
+  display_title?: string;
   status: string;
   worker_live?: boolean;
 }
@@ -254,6 +255,13 @@ export interface DeliveryVersion {
   };
 }
 
+export interface VerificationBadge {
+  kind: string;
+  tone: 'emerald' | 'sky' | 'amber' | 'zinc' | string;
+  label: string;
+  detail?: string;
+}
+
 export interface DeliverySnapshot {
   label: string;
   current: boolean;
@@ -266,6 +274,7 @@ export interface DeliverySnapshot {
   review?: unknown;
   review_notice?: string;
   diagnostic?: string;
+  verification_badges?: VerificationBadge[];
 }
 
 export interface FileEntry {
@@ -303,6 +312,7 @@ export interface ModelSettingsResponse {
   path: string;
   catalog_sha256: string;
   default_text: string | null;
+  routes?: Record<string, string>;
   profiles: ModelSettingsProfile[];
 }
 

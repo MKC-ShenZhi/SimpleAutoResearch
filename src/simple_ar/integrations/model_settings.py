@@ -70,3 +70,40 @@ def save_profile(path: Path, original: bytes, *, name: str, endpoint: str, model
                 raise ValueError("该变量已由环境提供，请在环境中轮换 Key，或为新连接使用独立凭据名称。")
             write_key(validated.api_key_env, validated.base_url, key)
         write_atomically(path, updated)
+
+
+_EDITABLE_ROUTES = ("text", "vision", "review", "writing", "code")
+
+
+def save_routes(path: Path, original: bytes, *, routes: dict[str, str | None]) -> None:
+    """Update role-based `[routes]` in models.toml atomically with full catalog validation."""
+    with SessionFileLock(path.with_name(path.name + ".lock")):
+        raw, catalog = read_settings(path)
+        if raw != original:
+            raise ValueError("模型目录已变化，请重新打开设置。")
+        if not catalog:
+            raise ValueError("请先至少创建一个模型连接，再配置分角色路由。")
+        document = tomlkit.parse(raw.decode("utf-8"))
+        if "routes" not in document:
+            document["routes"] = tomlkit.table()
+        route_table = document["routes"]
+        for role in _EDITABLE_ROUTES:
+            if role not in routes:
+                continue
+            target = str(routes.get(role) or "").strip()
+            if not target:
+                if role == "text":
+                    raise ValueError("默认文本路由（text）不能为空。")
+                if role in route_table:
+                    del route_table[role]
+            else:
+                if target not in catalog.profiles:
+                    raise ValueError(f"路由 {role} 指向的连接 {target!r} 不存在。")
+                route_table[role] = target
+        updated = tomlkit.dumps(document)
+        try:
+            ModelCatalog.model_validate(tomllib.loads(updated))
+        except ValidationError as exc:
+            fields = ", ".join(str(row["loc"][-1]) for row in exc.errors())
+            raise ValueError(f"路由配置不合法，请检查 {fields}。") from None
+        write_atomically(path, updated)

@@ -9,6 +9,9 @@
 
 ### 新增
 
+- **多主题 HTML 学术报告与真实校验徽章**：在 `report/html_export.py` 新增四套声明式排版主题（`academic_paper`、`systematic_review`、`engineering_rfc`、`technical_report`），新增 `report/verification_badge.py` 严格从已落盘回执与独立复审记录汇总事实性徽章（独立复审通过、视觉审图通过、实验零退出执行次数、字节绑定出版物，绝不伪造通过态），同步展示于导出 HTML 与桌面端 `SessionView` 交付卡片。
+- **桌面端原生多会话并行（`SessionWorkerPool`）**：新增 `app/worker_pool.py` 替换 `ui.py` 中的全局单任务锁，实现按任务粒度防重入、多会话并发执行（默认上限 `max_concurrent=4`），并在多会话共用同一远端 SSH/GPU 节点时给出非阻塞的资源争用提示。
+- **分角色模型路由可视化配置与会话标题管理**：在 `integrations/model_settings.py` 新增原子化 `save_routes`，并在桌面端 `SettingsView` 新增「分角色模型路由（`[routes]`）」卡片（支持可视化配置 `text`/`vision`/`review`/`writing`/`code`）；在左侧 `Sidebar` 支持智能短标题与内联重命名（持久化 `display_title`，不污染不可变原始研究主题 `topic`）。
 - **本地直连远端 SSH / GPU 服务器（`SSHRemoteBackend`）**：新增 `runtime/hosts.py`（`hosts.toml` 主机注册表，支持 `identity_file`、`password_env`、远端只读数据目录 `read_only_mounts` 及单文件回传体积上限 `max_pull_file_mb`）与 `runtime/ssh_backend.py`（OpenSSH / Paramiko 双传输、免 `rsync` 增量压缩同步、远端 `HF_HOME`/`TORCH_HOME`/`PIP_CACHE_DIR` 缓存隔离、实时 `nvidia-smi` 遥测，以及完整的本地 `process_invocation.v1` 回执、SHA-256 哈希溯源与 `BudgetLedger` 记账）。
 - **可复现图表包与画布圈选修订（`FigureBundle`）**：新增 `report/figure_bundle.py`（自动关联绘图脚本、SHA-256 去重不可变历史版本 `v1`/`v2` 归档及结构化修订反馈），并在桌面端新增 `FigureInspectorModal`（支持 `Figure | Code` 切换查看绘图源码、历史版本对比、画布鼠标拖拽画圈批注与一键提交 Agent 改代码重绘）。
 - **纯 Python 无 LaTeX 学术 HTML 导出与沙箱预览**：新增 `report/html_export.py`（单文件 Base64 内嵌图 + KaTeX 公式 + 打印 PDF 样式，零 Pandoc/LaTeX 依赖）、`export_report` 支持 `format="html"`，以及桌面端 `ArtifactDrawer` 内置安全沙箱 `<iframe srcDoc>` 渲染与 `渲染预览 | 源码` 切换。
@@ -21,6 +24,8 @@
 
 ### 修复
 
+- 在 `ReportDelivery.formats` 与 `check_report_delivery` 中将 `'html'` 纳入一等字节绑定出版物格式（同时保持 `'pdf'` 严格契约不变），解决纯 HTML 报告任务被正式交付评审门禁误拦死循环的问题。
+- 修复 `llm.py` `_reconcile_failed_budget_attempt` 判定顺序，使网关明确 `4xx` 拒绝（`400`/`401`/`403`/`404`）正确释放预算预留而非误判 `unknown` 导致会话卡死；修复 `ui.py` 运行中动态切换「自动批准」不生效的问题；在 `tools/inspection.py` 与 `ask_user` 契约中将对话式进度/状态追问与最终交付验收标准解耦；支持右侧 `ArtifactDrawer` 拖拽调宽与一键展开。
 - 修复 `BudgetRingPopover` 追加额度（`authorize_remaining`）后未以 `resources.remaining` 实时刷新剩余额度的口径问题，并改为 `fixed` 视口边界钳制定位，彻底解决窄窗或三栏模式下被侧栏遮挡的问题。
 - 为 Windows 下缺少 `ripgrep`（`rg`）的场景补齐 `search_files` 纯 Python 同边界兜底，并为模型偶发输出工具参数尾部多余字符（`JSONDecodeError: Extra data`）增加严格的 `raw_decode` 首对象提取容错。
 

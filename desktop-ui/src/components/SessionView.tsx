@@ -680,6 +680,30 @@ export function SessionView({
                 </span>
               </div>
 
+              {delivery.verification_badges && delivery.verification_badges.length > 0 && (
+                <div className="mb-3 flex flex-wrap gap-1.5">
+                  {delivery.verification_badges.map((badge, bi) => {
+                    const toneCls =
+                      badge.tone === 'emerald'
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400'
+                        : badge.tone === 'sky'
+                          ? 'border-sky-500/35 bg-sky-500/10 text-sky-400'
+                          : badge.tone === 'amber'
+                            ? 'border-amber-500/35 bg-amber-500/10 text-amber-400'
+                            : 'border-zinc-700 bg-zinc-800/70 text-zinc-300';
+                    return (
+                      <span
+                        key={`${badge.kind}-${bi}`}
+                        title={badge.detail || badge.label}
+                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${toneCls}`}
+                      >
+                        {badge.label}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+
               {delivery.summary && <MarkdownView content={delivery.summary} />}
 
               {delivery.unresolved.length > 0 && (

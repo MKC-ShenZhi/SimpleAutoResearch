@@ -31,6 +31,8 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
   const [apiKeyEnv, setApiKeyEnv] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [isDefault, setIsDefault] = useState(false);
+  const [routeDraft, setRouteDraft] = useState<Record<string, string>>({});
+  const [savingRoutes, setSavingRoutes] = useState(false);
 
   const loadForm = (profile: ModelSettingsProfile | null) => {
     if (!profile) {
@@ -58,6 +60,13 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
       const data = await api.getModelSettings();
       setSettings(data);
       setConfigPathDraft(data.path);
+      setRouteDraft({
+        text: data.routes?.text || data.default_text || '',
+        vision: data.routes?.vision || '',
+        review: data.routes?.review || '',
+        writing: data.routes?.writing || '',
+        code: data.routes?.code || '',
+      });
       if (data.profiles.length > 0) {
         const target =
           data.profiles.find((p) => p.name === selectedName) ||
@@ -360,6 +369,75 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Role-Based Model Routes Card */}
+      {settings && settings.profiles.length > 0 && (
+        <div
+          className="mt-5 rounded-2xl border p-5"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[14.5px] font-semibold">分角色模型路由（Routes）</h2>
+              <p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                显式指定看图审图、独立复审、报告写作与代码各自使用的模型连接；留空表示跟随默认文本模型。
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={savingRoutes}
+              onClick={async () => {
+                try {
+                  setSavingRoutes(true);
+                  const res = await api.saveModelRoutes(settings.catalog_sha256, routeDraft);
+                  setSettings(res.settings);
+                  await onUpdated();
+                  onNotify('分角色模型路由已保存至 models.toml');
+                } catch (err) {
+                  onNotify(err instanceof Error ? err.message : '保存路由失败', 'error');
+                } finally {
+                  setSavingRoutes(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)' }}
+            >
+              {savingRoutes ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              <span>保存路由</span>
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {[
+              { key: 'text', label: '默认主模型 (text)', required: true },
+              { key: 'vision', label: '视觉看图 / 自动审图 (vision)', required: false },
+              { key: 'review', label: '独立复审 (review)', required: false },
+              { key: 'writing', label: '报告写作 (writing)', required: false },
+              { key: 'code', label: '代码任务 (code)', required: false },
+            ].map((role) => (
+              <label key={role.key} className="flex flex-col gap-1 text-[12px]">
+                <span style={{ color: 'var(--text-secondary)' }}>{role.label}</span>
+                <select
+                  value={routeDraft[role.key] || ''}
+                  onChange={(e) => setRouteDraft((prev) => ({ ...prev, [role.key]: e.target.value }))}
+                  className="rounded-xl border px-2.5 py-1.5 font-mono text-[12.5px] outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-app)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {!role.required && <option value="">跟随默认 / 未配置</option>}
+                  {settings.profiles.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name} ({p.model})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
           </div>
         </div>
       )}
