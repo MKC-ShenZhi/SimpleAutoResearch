@@ -25,6 +25,7 @@ import type { DeliveryFile, DeliverySnapshot, MetaResponse, TaskSnapshot } from 
 import { summarizeResources } from '../utils/resources';
 import { BudgetRingPopover } from './BudgetRingPopover';
 import { MarkdownView } from './MarkdownView';
+import { RemoteHostPanel } from './RemoteHostPanel';
 
 interface SessionViewProps {
   meta: MetaResponse | null;
@@ -745,6 +746,14 @@ export function SessionView({
                 </button>
               )}
             </div>
+          )}
+
+          {(snapshot.execution_host || (snapshot.live_progress?.lines?.length ?? 0) > 0) && (
+            <RemoteHostPanel
+              hostId={snapshot.execution_host || null}
+              workerLive={snapshot.worker_live}
+              lines={snapshot.live_progress?.lines || []}
+            />
           )}
         </div>
       </div>

@@ -9,6 +9,7 @@ import {
   Globe,
   Loader2,
   Paperclip,
+  Server,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -17,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, desktopBridge } from '../api';
-import type { CreationPreview, MetaResponse } from '../types';
+import type { CreationPreview, HostProbeResult, HostProfileSummary, MetaResponse } from '../types';
 
 interface ReuseOrigin {
   from_session: string;
@@ -80,8 +81,19 @@ export function NewResearchView({
   const [maxTurns, setMaxTurns] = useState('');
   const [maxTokens, setMaxTokens] = useState('');
 
+  const [hosts, setHosts] = useState<HostProfileSummary[]>([]);
+  const [executionHost, setExecutionHost] = useState('');
+  const [hostProbe, setHostProbe] = useState<HostProbeResult | null>(null);
+  const [probingHost, setProbingHost] = useState(false);
+
   const [preview, setPreview] = useState<CreationPreview | null>(null);
   const [busy, setBusy] = useState<'preview' | 'create' | null>(null);
+
+  useEffect(() => {
+    api.getHosts()
+      .then((res) => setHosts(res.hosts || []))
+      .catch(() => setHosts([]));
+  }, []);
 
   useEffect(() => {
     if (!meta) return;
@@ -151,6 +163,7 @@ export function NewResearchView({
     }
     if (maxTurns.trim()) payload.max_turns = parseInt(maxTurns.trim(), 10);
     if (maxTokens.trim()) payload.max_tokens = parseInt(maxTokens.trim(), 10);
+    if (executionHost.trim()) payload.execution_host = executionHost.trim();
     return payload;
   };
 
@@ -336,6 +349,64 @@ export function NewResearchView({
               >
                 <X className="h-3.5 w-3.5" />
               </button>
+            </div>
+          )}
+
+          {/* Remote SSH / GPU Host Selector */}
+          {hosts.length > 0 && (
+            <div
+              className="mx-4 mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-app)' }}
+            >
+              <div className="flex items-center gap-2">
+                <Server className="h-3.5 w-3.5 text-emerald-400" />
+                <span style={{ color: 'var(--text-muted)' }}>算力执行节点</span>
+                <select
+                  value={executionHost}
+                  onChange={(e) => {
+                    setExecutionHost(e.target.value);
+                    setHostProbe(null);
+                    if (e.target.value) setAllowExecution(true);
+                    setPreview(null);
+                  }}
+                  className="rounded-lg border px-2 py-1 text-[12px] outline-none"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                >
+                  <option value="">本机（Local）</option>
+                  {hosts.map((h) => (
+                    <option key={h.host_id} value={h.host_id}>
+                      {h.host_id} ({h.host}:{h.port})
+                    </option>
+                  ))}
+                </select>
+                {executionHost && (
+                  <button
+                    type="button"
+                    disabled={probingHost}
+                    onClick={async () => {
+                      try {
+                        setProbingHost(true);
+                        const res = await api.probeHost(executionHost);
+                        setHostProbe(res);
+                      } catch (err) {
+                        setHostProbe(null);
+                        onNotify(err instanceof Error ? err.message : '远端主机探测失败', 'error');
+                      } finally {
+                        setProbingHost(false);
+                      }
+                    }}
+                    className="rounded-lg border px-2 py-1 text-[11.5px] transition-colors cursor-pointer"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-hover)', color: 'var(--text-secondary)' }}
+                  >
+                    {probingHost ? '探测中…' : '测试连接 & GPU'}
+                  </button>
+                )}
+              </div>
+              {hostProbe && (
+                <span className="font-mono text-[11.5px] text-emerald-400">
+                  {hostProbe.gpu_summary || hostProbe.platform} · {hostProbe.uv_available ? 'uv ready' : 'python ready'}
+                </span>
+              )}
             </div>
           )}
 

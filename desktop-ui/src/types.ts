@@ -87,7 +87,9 @@ export interface TaskSnapshot {
   live_progress?: {
     message: string;
     updated_at: number;
+    lines?: string[];
   } | null;
+  execution_host?: string | null;
   local_workers: string[];
   auto_approve?: boolean;
   replies?: Array<{
@@ -142,6 +144,49 @@ export interface TaskSnapshot {
     unknown_reservations?: number;
     entries?: ResourceEntry[];
   };
+}
+
+export interface HostProfileSummary {
+  host_id: string;
+  host: string;
+  port: number;
+  user: string;
+  auth_mode: string;
+  password_env?: string | null;
+  credential_ready: boolean;
+  remote_root: string;
+  python: string;
+  read_only_mounts: Record<string, string>;
+}
+
+export interface HostsResponse {
+  source_path: string | null;
+  hosts: HostProfileSummary[];
+}
+
+export interface HostProbeResult {
+  backend_kind: string;
+  host_id: string;
+  platform: string;
+  python_path?: string | null;
+  uv_available: boolean;
+  gpu_summary: string;
+  sandbox_available: boolean;
+}
+
+export interface GpuDeviceInfo {
+  name: string;
+  memory_used_mb?: number | null;
+  memory_total_mb?: number | null;
+  utilization_pct?: number | null;
+}
+
+export interface HostTelemetry {
+  host_id: string;
+  status: string;
+  platform: string;
+  gpus: GpuDeviceInfo[];
+  note: string;
 }
 
 export interface DeliveryFile {

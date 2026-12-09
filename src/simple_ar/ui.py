@@ -219,6 +219,34 @@ class Workspace:
         except Exception:
             return {'available': False, 'profile': None, 'model': None}
 
+    def hosts(self) -> dict:
+        """List registered remote SSH execution hosts (secret-free)."""
+        from simple_ar.runtime.hosts import HostCatalog
+
+        catalog = HostCatalog.discover(self.project)
+        return {
+            'source_path': str(catalog.source_path) if catalog.source_path else None,
+            'hosts': catalog.list_public(),
+        }
+
+    def probe_host(self, host_id: str) -> dict:
+        """Run a read-only SSH capability probe for a registered host."""
+        from simple_ar.runtime.hosts import HostCatalog
+        from simple_ar.runtime.ssh_backend import SSHRemoteBackend
+
+        profile = HostCatalog.discover(self.project).get(host_id)
+        backend = SSHRemoteBackend(profile)
+        return backend.probe().to_dict()
+
+    def host_telemetry(self, host_id: str) -> dict:
+        """Fetch a read-only GPU/host telemetry snapshot."""
+        from simple_ar.runtime.hosts import HostCatalog
+        from simple_ar.runtime.ssh_backend import SSHRemoteBackend
+
+        profile = HostCatalog.discover(self.project).get(host_id)
+        backend = SSHRemoteBackend(profile)
+        return backend.telemetry().to_dict()
+
     def creation_defaults(self) -> dict:
         args = native_arguments()
         options = native_creation_options(args)
@@ -492,9 +520,13 @@ class Workspace:
             local_workers = [task for task, (thread, _) in self.workers.items() if thread.is_alive()]
             auto_approve = name in self.auto_approve
         replies = []
+        execution_host = None
         try:
             root = self.task(name)
             state = self.record(root, 'actions.json')
+            raw_host = (state.get('config') or {}).get('execution_host')
+            if isinstance(raw_host, str) and raw_host.strip():
+                execution_host = raw_host.strip()
             for idx, turn in enumerate(state.get('turns', [])):
                 reply_ref = turn.get('reply')
                 if not reply_ref:
@@ -515,7 +547,7 @@ class Workspace:
         return dict(view, task=name, source_access=source_access,
             mode='live execution' if live else 'saved results browser',
             worker_live=live, stop_requested=stopping, worker_error=error,
-            live_progress=live_progress,
+            live_progress=live_progress, execution_host=execution_host,
             local_workers=local_workers, auto_approve=auto_approve, replies=replies)
 
     def file(self, name: str, mount: str, relative: str) -> Path:
@@ -684,7 +716,19 @@ class Workspace:
                     if not hmac.compare_digest(str(data.get('preview_id', '')), identity):
                         raise ValueError('Effective configuration changed; preview and confirm again')
 
+                raw_host = str(data.get('execution_host') or '').strip()
+                if raw_host:
+                    from simple_ar.runtime.hosts import HostCatalog
+
+                    HostCatalog.discover(self.project).get(raw_host)
                 ToolApplication.create(root, args.request, verify_creation=verify, **options)
+                if raw_host:
+                    from simple_ar.core.artifacts import write_json
+
+                    actions_path = root / 'actions.json'
+                    saved_actions = read_json(actions_path)
+                    saved_actions.setdefault('config', {})['execution_host'] = raw_host
+                    write_json(actions_path, saved_actions)
                 if data.get('auto_approve') is True and options.get('allow_execution'):
                     self.auto_approve.add(root.name)
                 return {'task': root.name}
@@ -766,7 +810,12 @@ class Workspace:
             if not text:
                 return
             with self.lock:
-                self.live_progress[name] = {'message': text, 'updated_at': time.time()}
+                prev = self.live_progress.get(name)
+                lines = list(prev.get('lines', [])) if isinstance(prev, dict) else []
+                lines.append(text)
+                if len(lines) > 80:
+                    lines = lines[-80:]
+                self.live_progress[name] = {'message': text, 'updated_at': time.time(), 'lines': lines}
 
         def run():
             try:
@@ -848,6 +897,12 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
                                         vision_route=workspace.vision_route_status()))
                 elif url.path == '/api/model-settings':
                     self.send(200, workspace.model_settings())
+                elif url.path == '/api/hosts':
+                    self.send(200, workspace.hosts())
+                elif url.path == '/api/hosts/probe':
+                    self.send(200, workspace.probe_host(q['host']))
+                elif url.path == '/api/hosts/telemetry':
+                    self.send(200, workspace.host_telemetry(q['host']))
                 elif url.path == '/api/tasks':
                     self.send(200, workspace.listing())
                 elif url.path == '/api/task':

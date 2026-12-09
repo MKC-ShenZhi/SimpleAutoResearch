@@ -2,6 +2,9 @@ import type {
   CreationPreview,
   DeliverySnapshot,
   FileEntry,
+  HostProbeResult,
+  HostsResponse,
+  HostTelemetry,
   MetaResponse,
   ModelProfileSummary,
   ModelSettingsResponse,
@@ -65,6 +68,10 @@ export const api = {
       `/api/files?task=${encodeURIComponent(task)}&mount=${encodeURIComponent(mount)}&path=${encodeURIComponent(path)}`
     ),
   getModelSettings: () => apiGet<ModelSettingsResponse>('/api/model-settings'),
+  getHosts: () => apiGet<HostsResponse>('/api/hosts'),
+  probeHost: (host: string) => apiGet<HostProbeResult>(`/api/hosts/probe?host=${encodeURIComponent(host)}`),
+  getHostTelemetry: (host: string) =>
+    apiGet<HostTelemetry>(`/api/hosts/telemetry?host=${encodeURIComponent(host)}`),
 
   async fetchFileBlob(task: string, mount: string, path: string): Promise<{ blob: Blob; contentType: string }> {
     const url = `/api/file?task=${encodeURIComponent(task)}&mount=${encodeURIComponent(mount)}&path=${encodeURIComponent(path)}`;

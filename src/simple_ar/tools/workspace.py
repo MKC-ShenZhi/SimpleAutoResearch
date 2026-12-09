@@ -81,6 +81,16 @@ class WorkspaceToolGateway(WorkspaceProcessMixin, WorkspaceProvenanceMixin):
         evidence = root / 'evidence'
         if create_workspace:
             evidence.mkdir(exist_ok=True)
+        execution_backend = None
+        host_id = config.get('execution_host')
+        if isinstance(host_id, str) and host_id.strip():
+            from simple_ar.runtime.hosts import HostCatalog
+            from simple_ar.runtime.ssh_backend import SSHRemoteBackend
+
+            profile = HostCatalog.discover().get(host_id.strip())
+            execution_backend = SSHRemoteBackend(
+                profile, task_id=root.name, local_workspace=root / 'workspace'
+            )
         return cls(root, {**{alias: Path(path) for alias, path in config['sources'].items()},
             'evidence': evidence, 'records': root / 'attempts'}, ledger,
             project_python=Path(config['project_python']) if config.get('project_python') else None,
@@ -88,7 +98,8 @@ class WorkspaceToolGateway(WorkspaceProcessMixin, WorkspaceProvenanceMixin):
             process_artifact_paths=config.get('process_artifact_paths'),
             candidate_review_protocol=config.get('candidate_review_protocol'),
             sandbox_execution=config.get('sandbox_execution', False),
-            sandbox_gpu=config.get('sandbox_gpu', False))
+            sandbox_gpu=config.get('sandbox_gpu', False),
+            execution_backend=execution_backend)
 
     def has_started(self, identity: str) -> bool:
         return (self.root / 'tools' / 'processes' / identity / 'invocation.json').is_file()
