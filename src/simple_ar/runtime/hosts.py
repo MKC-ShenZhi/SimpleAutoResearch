@@ -44,6 +44,7 @@ class HostProfile:
     sync_excludes: tuple[str, ...] = DEFAULT_SYNC_EXCLUDES
     read_only_mounts: dict[str, str] = field(default_factory=dict)
     connect_timeout_sec: float = 15.0
+    max_pull_file_mb: float = 50.0
 
     def __post_init__(self) -> None:
         if not _HOST_ID_RE.fullmatch(self.host_id):
@@ -89,6 +90,7 @@ class HostProfile:
             "remote_root": self.remote_root,
             "python": self.python,
             "read_only_mounts": dict(self.read_only_mounts),
+            "max_pull_file_mb": self.max_pull_file_mb,
         }
 
 
@@ -161,6 +163,7 @@ class HostCatalog:
                 sync_excludes=excludes,
                 read_only_mounts={str(k): str(v) for k, v in mounts_raw.items()},
                 connect_timeout_sec=float(item.get("connect_timeout_sec", 15.0)),
+                max_pull_file_mb=float(item.get("max_pull_file_mb", 50.0)),
             )
         return cls(parsed, source_path=source_path)
 

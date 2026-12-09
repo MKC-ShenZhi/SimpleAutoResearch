@@ -191,6 +191,28 @@ class TestM5SSHBackend(unittest.TestCase):
             self.assertEqual(second_push.files_transferred, 0)
             self.assertEqual(second_push.note, "up-to-date")
 
+            # Files larger than max_pull_file_mb stay on the remote host without blocking pull.
+            small_limit_profile = HostProfile(
+                host_id="loopback-gpu",
+                host="127.0.0.1",
+                remote_root=str(remote_root),
+                python=sys.executable,
+                max_pull_file_mb=1.0,
+            )
+            big_backend = SSHRemoteBackend(
+                small_limit_profile,
+                task_id="exp-01",
+                local_workspace=local_ws,
+                transport=_LocalLoopbackSSHTransport(),
+            )
+            remote_ws_path = Path(big_backend.remote_workspace)
+            (remote_ws_path / "giant_checkpoint.bin").write_bytes(b"0" * (2 * 1024 * 1024))
+            (remote_ws_path / "summary.json").write_text('{"ok": true}', encoding="utf-8")
+            pull = big_backend.collect_artifacts(local_ws)
+            self.assertTrue((local_ws / "summary.json").is_file())
+            self.assertFalse((local_ws / "giant_checkpoint.bin").exists())
+            self.assertIn("retained 1 large file(s)", pull.note)
+
     def test_ui_workspace_lists_hosts_from_hosts_toml(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

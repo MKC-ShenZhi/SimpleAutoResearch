@@ -492,24 +492,33 @@ class SSHRemoteBackend:
             rel_list = " ".join(shlex.quote(p) for p in paths)
             pull_cmd = f"cd {remote_ws} && tar -czf - --ignore-failed-read {rel_list} 2>/dev/null || true"
         else:
-            # Pull all non-excluded files that differ from local size/mtime or are new.
+            # Pull non-excluded files that are new/modified and within max_pull_file_mb.
+            # Large datasets and checkpoints remain on remote NVMe instead of saturating SSH.
             local_files = _local_manifest(local_root, excludes)
+            max_bytes = int(max(1.0, self.profile.max_pull_file_mb) * 1024 * 1024)
             py_script = (
                 "import fnmatch, json, os, pathlib, sys, tarfile\n"
                 "root = pathlib.Path(sys.argv[1])\n"
                 "local_m = json.loads(sys.stdin.read() or '{}')\n"
                 "excludes = json.loads(sys.argv[2])\n"
+                "max_bytes = int(sys.argv[3])\n"
                 "def skip(rel):\n"
                 "    parts = pathlib.PurePosixPath(rel).parts\n"
                 "    return any(fnmatch.fnmatch(rel, p) or any(fnmatch.fnmatch(pt, p) for pt in parts) for p in excludes)\n"
                 "changed = []\n"
+                "skipped_large = []\n"
                 "for item in sorted(root.rglob('*')):\n"
                 "    if not item.is_file(): continue\n"
                 "    rel = item.relative_to(root).as_posix()\n"
                 "    if skip(rel): continue\n"
                 "    st = item.stat()\n"
+                "    if st.st_size > max_bytes:\n"
+                "        skipped_large.append(rel)\n"
+                "        continue\n"
                 "    if local_m.get(rel) != [int(st.st_size), int(st.st_mtime)]:\n"
                 "        changed.append(rel)\n"
+                "if skipped_large:\n"
+                "    sys.stderr.write('SKIPPED_LARGE=' + str(len(skipped_large)) + '\\n')\n"
                 "if changed:\n"
                 "    with tarfile.open(fileobj=sys.stdout.buffer, mode='w|gz') as tf:\n"
                 "        for rel in changed:\n"
@@ -517,7 +526,7 @@ class SSHRemoteBackend:
             )
             pull_cmd = (
                 f"{shlex.quote(self.profile.python)} -c {shlex.quote(py_script)} "
-                f"{remote_ws} {shlex.quote(json.dumps(list(excludes)))}"
+                f"{remote_ws} {shlex.quote(json.dumps(list(excludes)))} {max_bytes}"
             )
             p_res = self._transport.exec_command(
                 pull_cmd,
@@ -528,6 +537,11 @@ class SSHRemoteBackend:
                 err = p_res.stderr.decode("utf-8", errors="replace").strip()
                 raise RuntimeError(f"Remote artifact pull failed: {err}")
             files, nbytes = _extract_tar_gz_safe(p_res.stdout, local_root)
+            note = ""
+            err_text = p_res.stderr.decode("utf-8", errors="replace")
+            for line in err_text.splitlines():
+                if line.startswith("SKIPPED_LARGE="):
+                    note = f"retained {line.split('=', 1)[1]} large file(s) (> {self.profile.max_pull_file_mb:g} MB) on remote host"
             if files > 0:
                 updated_manifest = _local_manifest(local_root, excludes)
                 self._transport.exec_command(
@@ -540,6 +554,7 @@ class SSHRemoteBackend:
                 files_transferred=files,
                 bytes_transferred=nbytes,
                 elapsed_sec=round(time.monotonic() - started, 3),
+                note=note,
             )
 
         p_res = self._transport.exec_command(pull_cmd, timeout_sec=120.0)
@@ -636,9 +651,15 @@ class SSHRemoteBackend:
         # 2. Execute command remotely
         remote_cwd = self._remap_path(str(spec.cwd.resolve()), local_ws)
         remote_argv = self._remap_argv(spec.argv, local_ws)
-        env_exports = "MPLBACKEND=Agg OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1"
+        remote_cache = posixpath.join(self.profile.remote_root.rstrip("/"), ".cache")
+        env_exports = (
+            f"MPLBACKEND=Agg OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 "
+            f"HF_HOME={shlex.quote(posixpath.join(remote_cache, 'huggingface'))} "
+            f"TORCH_HOME={shlex.quote(posixpath.join(remote_cache, 'torch'))} "
+            f"PIP_CACHE_DIR={shlex.quote(posixpath.join(remote_cache, 'pip'))}"
+        )
         remote_cmd = (
-            f"mkdir -p {shlex.quote(remote_cwd)} && "
+            f"mkdir -p {shlex.quote(remote_cwd)} {shlex.quote(remote_cache)} && "
             f"cd {shlex.quote(remote_cwd)} && "
             f"{env_exports} " + " ".join(shlex.quote(a) for a in remote_argv)
         )
