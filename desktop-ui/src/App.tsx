@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { PanelLeftOpen, X } from 'lucide-react';
 import { api } from './api';
 import { ArtifactDrawer } from './components/ArtifactDrawer';
@@ -31,6 +31,15 @@ export function App() {
   } | null>(null);
 
   const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'error' } | null>(null);
+  const activeTaskRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const sessionCacheRef = useRef<Map<string, { snapshot: TaskSnapshot; delivery: DeliverySnapshot | null }>>(
+    new Map()
+  );
+
+  useEffect(() => {
+    activeTaskRef.current = activeTask;
+  }, [activeTask]);
 
   const notify = useCallback((msg: string, tone: 'info' | 'error' = 'info') => {
     setToast({ msg, tone });
@@ -58,17 +67,40 @@ export function App() {
   }, [notify]);
 
   const loadActiveSession = useCallback(
-    async (name: string) => {
-      try {
-        const [snap, del] = await Promise.all([
-          api.getTask(name),
-          api.getDelivery(name).catch(() => null),
-        ]);
-        setSnapshot(snap);
-        setDelivery(del);
-      } catch (err) {
-        notify(err instanceof Error ? err.message : '加载会话详情失败', 'error');
-      }
+    async (name: string, options?: { silent?: boolean }) => {
+      const seq = ++loadSeqRef.current;
+      const taskPromise = api
+        .getTask(name)
+        .then((snap) => {
+          const prev = sessionCacheRef.current.get(name);
+          sessionCacheRef.current.set(name, { snapshot: snap, delivery: prev?.delivery ?? null });
+          if (activeTaskRef.current === name && loadSeqRef.current === seq) {
+            setSnapshot(snap);
+          }
+          return snap;
+        })
+        .catch((err) => {
+          if (!options?.silent && activeTaskRef.current === name) {
+            notify(err instanceof Error ? err.message : '加载会话详情失败', 'error');
+          }
+          return null;
+        });
+
+      const deliveryPromise = api
+        .getDelivery(name)
+        .then((del) => {
+          const prev = sessionCacheRef.current.get(name);
+          if (prev) {
+            sessionCacheRef.current.set(name, { snapshot: prev.snapshot, delivery: del });
+          }
+          if (activeTaskRef.current === name && loadSeqRef.current === seq) {
+            setDelivery(del);
+          }
+          return del;
+        })
+        .catch(() => null);
+
+      await Promise.all([taskPromise, deliveryPromise]);
     },
     [notify]
   );
@@ -83,26 +115,55 @@ export function App() {
     }
   }, [viewMode, activeTask, loadActiveSession]);
 
-  // Poll live tasks cleanly every 2.5s
+  // Non-overlapping chained polling so slow ticks never pile up or contend with clicks
   useEffect(() => {
     if (viewMode !== 'session' || !activeTask) return;
-    const interval = snapshot?.worker_live ? 2000 : 6000;
-    const id = setInterval(() => {
-      void loadActiveSession(activeTask);
-      void api.getTasks().then(setTasks).catch(() => {});
-    }, interval);
-    return () => clearInterval(id);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const delayMs = snapshot?.worker_live ? 2200 : 6000;
+
+    const schedule = () => {
+      if (cancelled) return;
+      timer = setTimeout(async () => {
+        if (cancelled) return;
+        if (!document.hidden) {
+          await Promise.all([
+            loadActiveSession(activeTask, { silent: true }),
+            api.getTasks().then(setTasks).catch(() => {}),
+          ]);
+        }
+        schedule();
+      }, delayMs);
+    };
+    schedule();
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [viewMode, activeTask, snapshot?.worker_live, loadActiveSession]);
 
   const handleSelectTask = (name: string) => {
+    activeTaskRef.current = name;
     setActiveTask(name);
     setSelectedFile(null);
     setViewMode('session');
+    const cached = sessionCacheRef.current.get(name);
+    if (cached) {
+      setSnapshot(cached.snapshot);
+      setDelivery(cached.delivery);
+    } else {
+      setSnapshot(null);
+      setDelivery(null);
+    }
   };
 
   const handleCreated = async (taskName: string) => {
     await loadMetaAndTasks();
+    activeTaskRef.current = taskName;
     setActiveTask(taskName);
+    setSnapshot(null);
+    setDelivery(null);
     setSelectedFile(null);
     setViewMode('session');
     notify('研究会话已创建并开始运行');
@@ -111,7 +172,9 @@ export function App() {
   const handleArchiveTask = async (name: string) => {
     try {
       await api.archiveTask(name);
+      sessionCacheRef.current.delete(name);
       if (activeTask === name) {
+        activeTaskRef.current = null;
         setActiveTask(null);
         setSnapshot(null);
         setDelivery(null);
@@ -128,7 +191,9 @@ export function App() {
   const handleDeleteTask = async (name: string) => {
     try {
       await api.deleteTask(name);
+      sessionCacheRef.current.delete(name);
       if (activeTask === name) {
+        activeTaskRef.current = null;
         setActiveTask(null);
         setSnapshot(null);
         setDelivery(null);
@@ -223,8 +288,8 @@ export function App() {
                 setDrawerOpen(false);
               }}
               onReload={async () => {
-                if (activeTask) await loadActiveSession(activeTask);
-                await loadMetaAndTasks();
+                if (activeTask) await loadActiveSession(activeTask, { silent: true });
+                await api.getTasks().then(setTasks).catch(() => {});
               }}
               onNotify={notify}
             />

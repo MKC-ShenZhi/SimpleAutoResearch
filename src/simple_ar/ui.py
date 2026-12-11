@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import threading
@@ -70,37 +71,87 @@ def _open_path_in_os(target: Path, *, reveal: bool) -> None:
         subprocess.Popen(['xdg-open', str(open_target)])
 
 
+_REPARSE_ATTR = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+_ENV_SECRET_KEY_RE = re.compile(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL', re.I)
+_INLINE_SECRET_RE = re.compile(
+    r'(?im)(["\w-]*(?:api[_-]?key|password|secret|access_token)["\w-]*\s*[:=]\s*)[^\n,}]+'
+)
+_DATA_SECRET_KEY_RE = re.compile(r'(?i)api[_-]?key|password|secret|access_token')
+_CACHE_FRESHNESS_NS = 50_000_000  # 50 ms guard against coarse filesystem clocks
+
+
+def _env_secret_stamp() -> tuple[tuple[str, int], ...]:
+    return tuple(
+        (name, hash(value))
+        for name, value in os.environ.items()
+        if len(value) >= 6 and _ENV_SECRET_KEY_RE.search(name)
+    )
+
+
+def _stat_fingerprint(paths: list[Path]) -> tuple | None:
+    """Return a stat-based fingerprint, or None if any file changed within 50ms."""
+    now_ns = time.time_ns()
+    items: list[tuple] = []
+    for path in paths:
+        key = str(path)
+        try:
+            st = os.stat(path)
+        except OSError:
+            items.append((key, None))
+            continue
+        if abs(now_ns - st.st_mtime_ns) < _CACHE_FRESHNESS_NS:
+            return None
+        items.append((key, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino))
+    return tuple(items)
+
+
 def bounded(path: Path, root: Path) -> Path:
     """Reject links (including junctions and linked ancestors), not just escapes."""
     path, root = Path(os.path.abspath(path)), Path(os.path.abspath(root))
     if not path.is_relative_to(root):
         raise ValueError('Outside explicitly granted root')
     for part in (path, *path.parents):
-        if part.is_symlink() or getattr(part, 'is_junction', lambda: False)():
+        try:
+            st = os.lstat(part)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
             raise ValueError('Linked paths are not available')
+        if _REPARSE_ATTR and (getattr(st, 'st_file_attributes', 0) & _REPARSE_ATTR):
+            if getattr(part, 'is_junction', lambda: False)():
+                raise ValueError('Linked paths are not available')
     if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError('Outside explicitly granted root')
     return path
 
 
-def public_text(text: str) -> str:
+def _env_secret_values() -> tuple[str, ...]:
+    return tuple(
+        value
+        for name, value in os.environ.items()
+        if len(value) >= 6 and _ENV_SECRET_KEY_RE.search(name)
+    )
+
+
+def public_text(text: str, *, _secrets: tuple[str, ...] | None = None) -> str:
     # Never serialize runtime configuration/exception objects. Also mask known
     # environment credentials in user-authored records and source previews.
-    for name, value in os.environ.items():
-        if len(value) >= 6 and re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL', name, re.I):
+    secrets_list = _env_secret_values() if _secrets is None else _secrets
+    for value in secrets_list:
+        if value in text:
             text = text.replace(value, '[redacted]')
-    return re.sub(r'(?im)(["\w-]*(?:api[_-]?key|password|secret|access_token)["\w-]*\s*[:=]\s*)[^\n,}]+',
-                  r'\1"[redacted]"', text)
+    return _INLINE_SECRET_RE.sub(r'\1"[redacted]"', text)
 
 
-def public_data(value):
+def public_data(value, *, _secrets: tuple[str, ...] | None = None):
+    secrets_list = _env_secret_values() if _secrets is None else _secrets
     if isinstance(value, dict):
         return {key: ('[redacted]' if (not key.lower().endswith('_env')
-                                      and re.search(r'(?i)api[_-]?key|password|secret|access_token', key))
-                      else public_data(item)) for key, item in value.items()}
+                                      and _DATA_SECRET_KEY_RE.search(key))
+                      else public_data(item, _secrets=secrets_list)) for key, item in value.items()}
     if isinstance(value, list):
-        return [public_data(item) for item in value]
-    return public_text(value) if isinstance(value, str) else value
+        return [public_data(item, _secrets=secrets_list) for item in value]
+    return public_text(value, _secrets=secrets_list) if isinstance(value, str) else value
 
 
 class Workspace:
@@ -118,6 +169,8 @@ class Workspace:
         self.errors: dict[str, str] = {}
         self.live_progress: dict[str, dict[str, Any]] = {}
         self._telemetry_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._snapshot_cache: dict[str, tuple[tuple, list[Path], dict[str, Any]]] = {}
+        self._delivery_cache: dict[str, tuple[tuple, list[Path], dict[str, Any]]] = {}
         self.auto_approve: set[str] = set()
         self.creation_key = secrets.token_bytes(32)
 
@@ -594,68 +647,104 @@ class Workspace:
             else:
                 self.read(path)
 
+    def _invalidate_task_cache(self, name: str | None) -> None:
+        if not name:
+            return
+        with self.lock:
+            self._snapshot_cache.pop(name, None)
+            self._delivery_cache.pop(name, None)
+
     def delivery(self, name: str) -> dict:
         """Original reuse owner checks bytes; old delivery presence is only history."""
         root = self.task(name)
+        env_stamp = _env_secret_stamp()
         with self.lock:
-            manifest = self.record(root, 'session_manifest.json')
-            state = self.record(root, 'actions.json')
-            saved = self.record(root, 'delivery.json') if (root / 'delivery.json').exists() else {}
-            result = dict(label='历史交付 / 未验证为当前请求成果', current=False,
-                          summary=saved.get('summary'), unresolved=saved.get('unresolved', []),
-                          limitations=saved.get('limitations', []), files=[])
-            from simple_ar.tools.delivery_versions import DeliveryVersions
-            try:
-                result['versions'] = [dict(number=row['version'], status=row['status'],
-                    summary=row['summary'], file_count=row['artifact_count'],
-                    origin=dict(from_session=str(root), reuse_version=row['version'], reuse=['artifacts']))
-                    for row in DeliveryVersions(root, authorize=lambda path: bounded(path, root)).catalog()]
-            except (OSError, ValueError, KeyError, TypeError):
-                result['versions'] = []
             worker = self.workers.get(name)
-            if worker and worker[0].is_alive() or current_delivery_turn(manifest, state) is None:
-                return result
-            try:
-                for directory in ('workspace', 'evidence'):
-                    if not bounded(root / directory, root).is_dir():
-                        return result
-                def admit(path):
-                    if path.is_relative_to(root):
-                        return bounded(path, root)
-                    return self.read(path)
-                reader = RetainedDelivery(root, authorize=admit)
-                groups = reader.reusable_materials()
-                files, unavailable = [], set()
-                for group, paths in groups.items():
-                    for path in paths:
-                        for mount in ('workspace', 'evidence'):
-                            if path.is_relative_to(root / mount):
-                                relative = path.relative_to(root / mount).as_posix()
-                                try:
-                                    self.file(name, mount, relative)
-                                except ValueError:
-                                    # The native owner already checked every
-                                    # delivered byte. HTTP preview policy is a
-                                    # separate, narrower display capability.
-                                    unavailable.add(path)
-                                    break
-                                files.append(dict(group=group, mount=mount, path=relative, name=path.name))
-                                break
-                if (self.record(root, 'session_manifest.json') != manifest
-                        or self.record(root, 'actions.json') != state):
-                    return result
-                result.update(current=True, label='当前可复用交付（原 owner 核查；不认证科研质量）',
-                              files=files, unavailable_file_count=len(unavailable))
-                from simple_ar.tools.delivery_review import recorded_delivery_review
-                try:
-                    result['review'] = recorded_delivery_review(reader)
-                except (OSError, ValueError, KeyError, TypeError):
-                    result['review_notice'] = '检查意见记录不可核对；不推断检查结果。'
-                from simple_ar.report.verification_badge import collect_verification_badges
-                result['verification_badges'] = collect_verification_badges(root)
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                result['diagnostic'] = public_text(str(exc))
+            live = bool(worker and worker[0].is_alive())
+            cached = self._delivery_cache.get(name)
+        if cached is not None:
+            cached_key, tracked_paths, cached_result = cached
+            fp = _stat_fingerprint(tracked_paths)
+            if fp is not None and (live, env_stamp, fp) == cached_key:
+                return dict(cached_result)
+
+        manifest = self.record(root, 'session_manifest.json')
+        state = self.record(root, 'actions.json')
+        saved = self.record(root, 'delivery.json') if (root / 'delivery.json').exists() else {}
+        result = dict(label='历史交付 / 未验证为当前请求成果', current=False,
+                      summary=saved.get('summary'), unresolved=saved.get('unresolved', []),
+                      limitations=saved.get('limitations', []), files=[])
+        from simple_ar.tools.delivery_versions import DeliveryVersions
+        try:
+            result['versions'] = [dict(number=row['version'], status=row['status'],
+                summary=row['summary'], file_count=row['artifact_count'],
+                origin=dict(from_session=str(root), reuse_version=row['version'], reuse=['artifacts']))
+                for row in DeliveryVersions(root, authorize=lambda path: bounded(path, root)).catalog()]
+        except (OSError, ValueError, KeyError, TypeError):
+            result['versions'] = []
+        tracked_paths = [
+            root / 'session_manifest.json',
+            root / 'actions.json',
+            root / 'delivery.json',
+            root / 'workspace',
+            root / 'evidence',
+        ]
+        if live or current_delivery_turn(manifest, state) is None:
+            fp = _stat_fingerprint(tracked_paths)
+            if fp is not None:
+                with self.lock:
+                    self._delivery_cache[name] = ((live, env_stamp, fp), tracked_paths, dict(result))
             return result
+        try:
+            for directory in ('workspace', 'evidence'):
+                if not bounded(root / directory, root).is_dir():
+                    return result
+            def admit(path):
+                if path.is_relative_to(root):
+                    return bounded(path, root)
+                return self.read(path)
+            reader = RetainedDelivery(root, authorize=admit)
+            groups = reader.reusable_materials()
+            files, unavailable = [], set()
+            for group, paths in groups.items():
+                for path in paths:
+                    for mount in ('workspace', 'evidence'):
+                        if path.is_relative_to(root / mount):
+                            relative = path.relative_to(root / mount).as_posix()
+                            try:
+                                resolved_file = self.file(name, mount, relative)
+                            except ValueError:
+                                # The native owner already checked every
+                                # delivered byte. HTTP preview policy is a
+                                # separate, narrower display capability.
+                                unavailable.add(path)
+                                break
+                            tracked_paths.append(resolved_file)
+                            files.append(dict(group=group, mount=mount, path=relative, name=path.name))
+                            break
+            with self.lock:
+                worker_after = self.workers.get(name)
+                live_after = bool(worker_after and worker_after[0].is_alive())
+            if (live_after
+                    or self.record(root, 'session_manifest.json') != manifest
+                    or self.record(root, 'actions.json') != state):
+                return result
+            result.update(current=True, label='当前可复用交付（原 owner 核查；不认证科研质量）',
+                          files=files, unavailable_file_count=len(unavailable))
+            from simple_ar.tools.delivery_review import recorded_delivery_review
+            try:
+                result['review'] = recorded_delivery_review(reader)
+            except (OSError, ValueError, KeyError, TypeError):
+                result['review_notice'] = '检查意见记录不可核对；不推断检查结果。'
+            from simple_ar.report.verification_badge import collect_verification_badges
+            result['verification_badges'] = collect_verification_badges(root)
+            fp = _stat_fingerprint(tracked_paths)
+            if fp is not None:
+                with self.lock:
+                    self._delivery_cache[name] = ((live, env_stamp, fp), tracked_paths, dict(result))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            result['diagnostic'] = public_text(str(exc))
+        return result
 
     def task_view(self, root: Path) -> dict:
         """Supply UI read grants; the app layer owns saved-task interpretation."""
@@ -669,14 +758,8 @@ class Workspace:
             authorize_execution=admit_execution, native_recipe=ToolApplication.RECIPE)
 
     def snapshot(self, name: str) -> dict:
-        view = self.task_view(self.task(name))
-        source_access = {}
-        for mount in view.get('sources', []):
-            try:
-                self.file(name, mount, '')
-                source_access[mount] = True
-            except (OSError, ValueError, KeyError):
-                source_access[mount] = False
+        root = self.task(name)
+        env_stamp = _env_secret_stamp()
         with self.lock:
             worker = self.workers.get(name)
             live = bool(worker and worker[0].is_alive())
@@ -685,11 +768,45 @@ class Workspace:
             live_progress = dict(self.live_progress[name]) if live and name in self.live_progress else None
             local_workers = [task for task, (thread, _) in self.workers.items() if thread.is_alive()]
             auto_approve = name in self.auto_approve
+            cached = self._snapshot_cache.get(name)
+        live_fields = dict(
+            task=name,
+            mode='live execution' if live else 'saved results browser',
+            worker_live=live,
+            stop_requested=stopping,
+            worker_error=error,
+            live_progress=live_progress,
+            local_workers=local_workers,
+            auto_approve=auto_approve,
+        )
+        if cached is not None:
+            cached_key, tracked_paths, base_payload = cached
+            fp = _stat_fingerprint(tracked_paths)
+            if fp is not None and (env_stamp, fp) == cached_key:
+                return dict(base_payload, **live_fields)
+
+        view = self.task_view(root)
+        source_access = {}
+        tracked_paths = [
+            root / 'session_manifest.json',
+            root / 'actions.json',
+            root / 'budget_ledger.json',
+            root / 'delivery.json',
+            root / 'tools' / 'submissions' / 'feedback.json',
+            root / 'workspace',
+            root / 'evidence',
+        ]
+        for mount in view.get('sources', []):
+            try:
+                src_path = self.file(name, mount, '')
+                source_access[mount] = True
+                tracked_paths.append(src_path)
+            except (OSError, ValueError, KeyError):
+                source_access[mount] = False
         replies = []
         timeline = []
         execution_host = None
         try:
-            root = self.task(name)
             state = self.record(root, 'actions.json')
             raw_host = (state.get('config') or {}).get('execution_host')
             if isinstance(raw_host, str) and raw_host.strip():
@@ -699,7 +816,9 @@ class Workspace:
             timeline = project_timeline(
                 root, state, sanitize=public_text, execution_host=execution_host
             )
-            for idx, turn in enumerate(state.get('turns', [])):
+            turns = state.get('turns', [])
+            for idx in range(len(turns) - 1, -1, -1):
+                turn = turns[idx]
                 reply_ref = turn.get('reply')
                 if not reply_ref:
                     continue
@@ -713,15 +832,26 @@ class Workspace:
                         request_count=turn.get('request_count', 1),
                         content=public_text(content[:32768]),
                     ))
-            replies = replies[-16:]
+                    if len(replies) >= 16:
+                        break
+            replies.reverse()
         except Exception:
             replies = []
-        return dict(view, task=name, source_access=source_access,
-            mode='live execution' if live else 'saved results browser',
-            worker_live=live, stop_requested=stopping, worker_error=error,
-            live_progress=live_progress, execution_host=execution_host,
-            local_workers=local_workers, auto_approve=auto_approve,
-            replies=replies, timeline=timeline)
+        base_payload = dict(
+            view,
+            source_access=source_access,
+            execution_host=execution_host,
+            replies=replies,
+            timeline=timeline,
+        )
+        # Never cache snapshots with an active pending/approval proposal because
+        # approval tokens bind to external input/script bytes inside mounted roots.
+        if view.get('pending') is None and view.get('approval') is None:
+            fp = _stat_fingerprint(tracked_paths)
+            if fp is not None:
+                with self.lock:
+                    self._snapshot_cache[name] = ((env_stamp, fp), tracked_paths, base_payload)
+        return dict(base_payload, **live_fields)
 
     def file(self, name: str, mount: str, relative: str) -> Path:
         root = self.task(name)
@@ -771,6 +901,15 @@ class Workspace:
         return path, raw
 
     def mutate(self, data: dict) -> dict:
+        op = data['op']
+        name = data.get('task', '')
+        try:
+            return self._mutate_impl(data)
+        finally:
+            if name and op not in {'reveal_file', 'open_file_external', 'resolve_file_path', 'preview_create'}:
+                self._invalidate_task_cache(name)
+
+    def _mutate_impl(self, data: dict) -> dict:
         op = data['op']
         name = data.get('task', '')
         if op == 'save_model_profile':
@@ -1115,9 +1254,13 @@ class Workspace:
             finally:
                 with self.lock:
                     self.live_progress.pop(name, None)
+                    self._snapshot_cache.pop(name, None)
+                    self._delivery_cache.pop(name, None)
 
         thread = threading.Thread(target=run, daemon=True)
         self.errors.pop(name, None)
+        self._snapshot_cache.pop(name, None)
+        self._delivery_cache.pop(name, None)
         self.workers[name] = thread, stop
         thread.start()
 
