@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
@@ -88,6 +88,45 @@ export function SessionView({
   const [extraTurns, setExtraTurns] = useState('15');
   const [extraTokens, setExtraTokens] = useState('500000');
   const [fileCtxMenu, setFileCtxMenu] = useState<FileContextMenuState | null>(null);
+  const streamRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+
+  const handleStreamScroll = () => {
+    const el = streamRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
+
+  useEffect(() => {
+    stickToBottomRef.current = true;
+    const raf = requestAnimationFrame(() => {
+      const el = streamRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [snapshot.task]);
+
+  const streamTailKey = [
+    snapshot.task,
+    snapshot.timeline?.length ?? 0,
+    snapshot.replies?.length ?? 0,
+    snapshot.activity_total,
+    snapshot.feedback_submissions?.length ?? 0,
+    delivery ? `${delivery.current ? 1 : 0}:${delivery.files.length}:${delivery.summary?.length ?? 0}` : '',
+    snapshot.live_progress?.message ?? '',
+    snapshot.approval?.token ?? '',
+  ].join('|');
+
+  useEffect(() => {
+    if (!stickToBottomRef.current) return;
+    const raf = requestAnimationFrame(() => {
+      const el = streamRef.current;
+      if (el && stickToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [streamTailKey]);
 
   const statusBadge = formatStatus(snapshot.manifest.status, snapshot.worker_live);
   const resSummary = summarizeResources(snapshot.resources);
@@ -372,7 +411,7 @@ export function SessionView({
       </header>
 
       {/* Main Conversation & Activity Stream */}
-      <div className="flex-1 overflow-y-auto px-5 py-6">
+      <div ref={streamRef} onScroll={handleStreamScroll} className="flex-1 overflow-y-auto px-5 py-6">
         <div className="mx-auto max-w-[780px] space-y-5">
           {/* Worker Error Banner */}
           {snapshot.worker_error && (
