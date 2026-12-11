@@ -775,8 +775,10 @@ def budget_pacing_notice(
     ledger: BudgetLedger,
     *,
     request_ratio: float = 0.20,
-    request_floor: int = 4,
+    request_floor: int = 5,
     token_ratio: float = 0.15,
+    token_floor: int = 250_000,
+    critical_token_floor: int = 120_000,
 ) -> str | None:
     """Return a single-line low-watermark pacing advisory, or ``None`` when healthy.
 
@@ -791,22 +793,27 @@ def budget_pacing_notice(
         req_rem = ledger.remaining("llm_requests")
         if req_rem is not None:
             ratio = req_rem / req_limit
-            if req_rem <= request_floor or ratio <= request_ratio:
+            eff_req_floor = request_floor if req_limit > request_floor else max(1, int(req_limit * 0.25))
+            if req_rem <= eff_req_floor or ratio <= request_ratio:
                 warnings.append(
                     f"llm_requests {int(req_rem)}/{int(req_limit)} remaining ({ratio:.0%})"
                 )
-            if req_rem <= 2:
+            if req_rem <= 3 and req_limit > 3:
+                critical = True
+            elif req_rem <= 2:
                 critical = True
     tok_limit = ledger.limits.get("total_tokens")
     if tok_limit is not None and tok_limit > 0:
         tok_rem = ledger.remaining("total_tokens")
         if tok_rem is not None:
             ratio = tok_rem / tok_limit
-            if ratio <= token_ratio:
+            eff_tok_floor = token_floor if tok_limit >= 300_000 else 0
+            eff_crit_floor = critical_token_floor if tok_limit >= 300_000 else 0
+            if ratio <= token_ratio or (eff_tok_floor and tok_rem <= eff_tok_floor):
                 warnings.append(
                     f"total_tokens {int(tok_rem)}/{int(tok_limit)} remaining ({ratio:.0%})"
                 )
-            if ratio <= 0.10:
+            if ratio <= 0.10 or (eff_crit_floor and tok_rem <= eff_crit_floor):
                 critical = True
     if not warnings:
         return None
