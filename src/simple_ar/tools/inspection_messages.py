@@ -501,7 +501,7 @@ class _InspectionMessagesMixin:
                 if 'user_requests' in saved else None),
             schema_tokens=estimate_tokens(json.dumps(offered,ensure_ascii=False)),
             context_token_target=target,
-            steady_working_target=(min(target, max(36000, target // 3)) if economic else None),
+            steady_working_target=(min(target, max(48000, (target * 3) // 5)) if economic else None),
             estimate_tokens=estimate_tokens,
             priority_source_paths=(
                 [*self._delivery_source_paths(saved,

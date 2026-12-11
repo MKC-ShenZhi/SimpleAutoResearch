@@ -30,30 +30,39 @@ _ACADEMIC_CSS = """
 :root { color-scheme: light; }
 * { box-sizing: border-box; }
 body {
-  font-family: "Georgia", "Times New Roman", "Noto Serif SC", serif;
-  line-height: 1.65;
-  color: #1a1a1a;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
+  font-variant-numeric: lining-nums tabular-nums;
+  font-feature-settings: "lnum" 1, "tnum" 1;
+  font-size: 15px;
+  line-height: 1.72;
+  color: #1f2937;
   background: #ffffff;
   max-width: 860px;
   margin: 0 auto;
-  padding: 2.5rem 2rem 4rem;
+  padding: 2.2rem 2rem 3.5rem;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
 }
 h1, h2, h3, h4, h5, h6 {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", sans-serif;
-  color: #111827;
-  margin-top: 1.7em;
-  margin-bottom: 0.6em;
-  line-height: 1.3;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
+  color: #0f172a;
+  font-weight: 650;
+  margin-top: 1.65em;
+  margin-bottom: 0.55em;
+  line-height: 1.35;
 }
-h1 { font-size: 1.95rem; border-bottom: 1.5px solid #d1d5db; padding-bottom: 0.45rem; }
-h2 { font-size: 1.4rem; border-bottom: 1px solid #e5e7eb; padding-bottom: 0.25rem; }
-h3 { font-size: 1.15rem; }
-p { margin: 0.75em 0; }
+h1 { font-size: 1.8rem; border-bottom: 1.5px solid #d1d5db; padding-bottom: 0.45rem; }
+h2 { font-size: 1.32rem; border-bottom: 1px solid #e5e7eb; padding-bottom: 0.25rem; }
+h3 { font-size: 1.1rem; }
+p { margin: 0.72em 0; }
+ol, ul { padding-left: 1.45em; }
+li { margin: 0.35em 0; }
 a { color: #1d4ed8; text-decoration: none; }
 a:hover { text-decoration: underline; }
 code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.9em;
+  font-family: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
   background: #f3f4f6;
   padding: 0.12em 0.35em;
   border-radius: 4px;
@@ -64,21 +73,29 @@ pre {
   border-radius: 6px;
   padding: 0.9rem 1rem;
   overflow-x: auto;
-  line-height: 1.45;
+  line-height: 1.48;
+  max-width: 100%;
 }
 pre code { background: transparent; padding: 0; font-size: 0.86em; }
 blockquote {
   margin: 1em 0;
-  padding: 0.4rem 1rem;
+  padding: 0.45rem 1rem;
   border-left: 3.5px solid #64748b;
   background: #f8fafc;
   color: #334155;
 }
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 1.2rem 0;
+  -webkit-overflow-scrolling: touch;
+}
 table {
   border-collapse: collapse;
   width: 100%;
-  margin: 1.2rem 0;
-  font-size: 0.93em;
+  margin: 0;
+  font-size: 0.91em;
+  font-variant-numeric: lining-nums tabular-nums;
 }
 thead th {
   border-top: 2px solid #1f2937;
@@ -86,6 +103,7 @@ thead th {
   padding: 0.5rem 0.65rem;
   text-align: left;
   font-weight: 600;
+  white-space: nowrap;
 }
 tbody td {
   border-bottom: 1px solid #e5e7eb;
@@ -110,8 +128,14 @@ figcaption {
   color: #4b5563;
 }
 hr { border: 0; border-top: 1px solid #d1d5db; margin: 1.8rem 0; }
+@media (max-width: 640px) {
+  body { padding: 1.25rem 1.1rem 2.5rem; font-size: 14.5px; }
+  h1 { font-size: 1.45rem; }
+  h2 { font-size: 1.18rem; }
+}
 @media print {
   body { max-width: none; padding: 0; font-size: 11pt; }
+  .table-wrap { overflow: visible; }
   pre, figure, table { break-inside: avoid; }
 }
 """.strip()
@@ -309,7 +333,7 @@ def _markdown_to_html_body(markdown_text: str, *, image_resolver: Callable[[str]
                     for cell in padded[: len(headers)]
                 )
                 body_rows.append(f"<tr>{tds}</tr>")
-            out.append(f"<table><thead><tr>{th_html}</tr></thead><tbody>{''.join(body_rows)}</tbody></table>")
+            out.append(f'<div class="table-wrap"><table><thead><tr>{th_html}</tr></thead><tbody>{"".join(body_rows)}</tbody></table></div>')
             continue
 
         # Blockquote
@@ -616,7 +640,86 @@ def _convert_latex_tabulars(text: str) -> str:
     return "".join(out)
 
 
-def _latex_to_markdown_for_html(tex_text: str, *, source_dir: Path) -> tuple[str, str | None]:
+def _collect_latex_labels(body: str, *, source_dir: Path, stem: str | None = None) -> dict[str, tuple[str, str]]:
+    """Map LaTeX \\label{key} to (number, kind) using adjacent .aux when present, else source counters."""
+    labels: dict[str, tuple[str, str]] = {}
+
+    def _infer_kind(key: str, default: str = "section") -> str:
+        low = key.lower()
+        if low.startswith(("fig:", "fig-", "figure:")):
+            return "figure"
+        if low.startswith(("tab:", "tab-", "tbl:", "table:")):
+            return "table"
+        if low.startswith(("eq:", "eq-", "eqn:")):
+            return "equation"
+        return default
+
+    # 1. Structural scan over body as fallback counters
+    sec, subsec, subsub, fig, tab, eq = 0, 0, 0, 0, 0, 0
+    current_num, current_kind = "", "section"
+    env_stack: list[str] = []
+    token_re = re.compile(
+        r"\\(section|subsection|subsubsection)\*?\{|"
+        r"\\(begin|end)\{(figure\*?|table\*?|equation\*?|align\*?)\}|"
+        r"\\label\{([^}]+)\}"
+    )
+    for m in token_re.finditer(body):
+        if m.group(1):
+            cmd = m.group(1)
+            if cmd == "section":
+                sec += 1
+                subsec = 0
+                subsub = 0
+                current_num, current_kind = str(sec), "section"
+            elif cmd == "subsection":
+                subsec += 1
+                subsub = 0
+                current_num, current_kind = f"{sec}.{subsec}", "section"
+            else:
+                subsub += 1
+                current_num, current_kind = f"{sec}.{subsec}.{subsub}", "section"
+        elif m.group(2):
+            action, env = m.group(2), m.group(3).rstrip("*")
+            if action == "begin":
+                env_stack.append(env)
+                if env == "figure":
+                    fig += 1
+                    current_num, current_kind = str(fig), "figure"
+                elif env == "table":
+                    tab += 1
+                    current_num, current_kind = str(tab), "table"
+                elif env in {"equation", "align"}:
+                    eq += 1
+                    current_num, current_kind = str(eq), "equation"
+            elif env_stack:
+                env_stack.pop()
+        elif m.group(4):
+            key = m.group(4).strip()
+            if key and current_num:
+                labels[key] = (current_num, _infer_kind(key, current_kind))
+
+    # 2. Prefer exact compiled numbers from adjacent .aux file if present
+    aux_candidates = [source_dir / f"{stem}.aux"] if stem else []
+    aux_candidates.extend(sorted(source_dir.glob("*.aux")))
+    for aux_path in aux_candidates:
+        if not aux_path.is_file():
+            continue
+        try:
+            aux_text = aux_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for am in re.finditer(r"\\newlabel\{([^}]+)\}\{\{([^}]*)\}", aux_text):
+            key, num = am.group(1).strip(), am.group(2).strip()
+            if key and num:
+                labels[key] = (num, _infer_kind(key, labels.get(key, ("", "section"))[1]))
+        if labels:
+            break
+    return labels
+
+
+def _latex_to_markdown_for_html(
+    tex_text: str, *, source_dir: Path, stem: str | None = None
+) -> tuple[str, str | None]:
     """Convert a LaTeX manuscript (`.tex` + optional `references.bib`) to Markdown for HTML export."""
     expanded = _expand_latex_inputs(tex_text, source_dir)
     # Strip % comments (not escaped \%)
@@ -639,6 +742,9 @@ def _latex_to_markdown_for_html(tex_text: str, *, source_dir: Path) -> tuple[str
     body_match = re.search(r"\\begin\{document\}(.*?)\\end\{document\}", clean, re.DOTALL)
     body = body_match.group(1) if body_match else clean
 
+    # Collect \label{...} numbers BEFORE stripping \label commands
+    label_map = _collect_latex_labels(body, source_dir=source_dir, stem=stem)
+
     # Strip ACM/LaTeX frontmatter metadata and non-content environments inside \begin{document}
     body = re.sub(r"\\begin\{CCSXML\}.*?\\end\{CCSXML\}", "", body, flags=re.DOTALL)
     body = _strip_latex_commands(body, {"renewcommand", "newcommand", "setlength", "addtolength", "setcounter"}, req_args=2)
@@ -653,6 +759,30 @@ def _latex_to_markdown_for_html(tex_text: str, *, source_dir: Path) -> tuple[str
         },
         req_args=1,
     )
+
+    # Resolve cross-references (\ref, \eqref, \autoref, \cref, \Cref)
+    _KIND_PREFIX = {"section": "Section", "figure": "Figure", "table": "Table", "equation": "Equation"}
+
+    def _ref_repl(match: re.Match[str]) -> str:
+        cmd = match.group(1)
+        keys = [k.strip() for k in match.group(2).split(",") if k.strip()]
+        out_refs: list[str] = []
+        for k in keys:
+            num, kind = label_map.get(k, (k.split(":")[-1], "section"))
+            if cmd == "eqref":
+                out_refs.append(f"({num})")
+            elif cmd in {"autoref", "Cref", "cref"}:
+                prefix = _KIND_PREFIX.get(kind, "Section")
+                if cmd == "cref":
+                    prefix = prefix.lower()
+                out_refs.append(f"{prefix} {num}")
+            else:
+                out_refs.append(num)
+        return ", ".join(out_refs)
+
+    body = re.sub(r"\\(eq|auto|[Cc])?ref\{([^}]+)\}", lambda m: _ref_repl(
+        re.match(r"\\([A-Za-z]+)\{([^}]+)\}", m.group(0))  # type: ignore[arg-type]
+    ), body)
 
     # Resolve citations against adjacent references.bib if present
     bib_entries = _parse_bibtex_entries(source_dir / "references.bib")
@@ -746,7 +876,9 @@ def export_html_report(
         raise ReportExportError(f"Report source not found: {source_path}")
     raw_text = source_path.read_text(encoding="utf-8")
     if source_path.suffix.lower() == ".tex":
-        markdown_text, fm_title = _latex_to_markdown_for_html(raw_text, source_dir=source_dir)
+        markdown_text, fm_title = _latex_to_markdown_for_html(
+            raw_text, source_dir=source_dir, stem=source_path.stem
+        )
     else:
         markdown_text, fm_title = _strip_yaml_frontmatter(raw_text)
 

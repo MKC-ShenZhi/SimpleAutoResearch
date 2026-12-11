@@ -159,6 +159,48 @@ class M2IncrementalReviewDedupTests(unittest.TestCase):
             saved_first = {k: v for k, v in saved.items() if k != "revision_sources"}
             self.assertNotIn("incremental re-review", gw._system(saved_first))
 
+    def test_latex_cross_references_and_modern_html_typography(self) -> None:
+        from simple_ar.report.html_export import export_html_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            out = Path(tmp) / "out"
+            src.mkdir()
+            (src / "paper.tex").write_text(
+                r"""\documentclass{article}
+\title{Cross-Ref Test\\Second Line}
+\begin{document}
+\section{Introduction}\label{sec:intro}
+See Section~\ref{sec:method}, \autoref{tab:results}, and Eq.~\eqref{eq:loss}.
+\section{Method}\label{sec:method}
+\begin{equation}\label{eq:loss}
+L = x^2
+\end{equation}
+\begin{table}
+\label{tab:results}
+\begin{tabular}{ll}
+Metric & Value \\
+Acc & 0.8972 \\
+\end{tabular}
+\end{table}
+\end{document}
+""",
+                encoding="utf-8",
+            )
+            manifest = export_html_report(src, out, body_name="paper.tex")
+            md = (out / "source.md").read_text(encoding="utf-8")
+            html_out = (out / "index.html").read_text(encoding="utf-8")
+            self.assertEqual(manifest["title"], "Cross-Ref Test Second Line")
+            self.assertNotIn(r"\ref{", md)
+            self.assertNotIn(r"\eqref{", md)
+            self.assertNotIn(r"\autoref{", md)
+            self.assertIn("Section 2", md)
+            self.assertIn("Table 1", md)
+            self.assertIn("(1)", md)
+            self.assertIn('class="table-wrap"', html_out)
+            self.assertIn("lining-nums tabular-nums", html_out)
+            self.assertNotIn('"Georgia"', html_out)
+
 
 if __name__ == "__main__":
     unittest.main()
