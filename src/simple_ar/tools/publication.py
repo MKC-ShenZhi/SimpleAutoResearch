@@ -80,13 +80,13 @@ class PublicationChecks(BaseModel):
 
 class PublicationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    markdown: str = Field(description="Workspace Markdown file. Local image paths are relative to it; modern tasks authorize referenced images through existing workspace/source grants. references.bib and trusted templates retain manuscript-directory scope.")
+    markdown: str = Field(description="Workspace Markdown (`.md`) or LaTeX (`.tex`, supported with `format='html'`) manuscript file. Local image paths are relative to it; modern tasks authorize referenced images through existing workspace/source grants. references.bib and trusted templates retain manuscript-directory scope.")
     title: str = Field(default="", max_length=500)
     compile_pdf: bool = Field(default=True,
         description='Compile the explicitly requested publication to PDF. Set false for an editable TeX project only. Ordinary Markdown/figure delivery does not require this export tool; the historical default within an export request is unchanged.')
     format: Literal['latex', 'html'] | None = Field(default=None,
         exclude_if=lambda value: value is None,
-        description='Optional export format. Omit or set "latex" for the standard TeX/PDF exporter. Set "html" for a pure-Python self-contained academic HTML file (Base64-embedded figures, browser print-to-PDF ready) when Pandoc/LaTeX are unavailable. HTML export never satisfies an explicit PDF requirement.')
+        description='Optional export format. Omit or set "latex" for the standard TeX/PDF exporter. Set "html" for the built-in pure-Python self-contained academic HTML exporter (supports both `.md` and `.tex` + `references.bib`, Base64-embeds figures, renders tables/math/verification badges, zero Pandoc/LaTeX required — do not write custom HTML converter scripts). HTML export never satisfies an explicit PDF requirement.')
     layout: Literal['article', 'acm'] | None = Field(default=None,
         exclude_if=lambda value: value is None,
         description='Built-in layout: article is a single-column report; acm is the ACM manuscript. Article selects pdfLaTeX or XeLaTeX with CTeX/Fandol from the content. Choose layout or a trusted template; omit both for historical ACM. This does not request export or certify quality.')
@@ -747,8 +747,9 @@ class PublicationToolGateway:
             if request.candidate_result and not self.owned_execution:
                 raise ValueError('This task retains its historical publication execution contract')
             source = self.workspace.resolve(request.markdown, write=True)
-            if not source.is_file() or source.suffix.lower() != ".md" or source.stat().st_size > 256000:
-                raise ValueError("Use an existing workspace Markdown file no larger than 256 KiB")
+            allowed_suffixes = {".md", ".tex"} if request.format == "html" else {".md"}
+            if not source.is_file() or source.suffix.lower() not in allowed_suffixes or source.stat().st_size > 256000:
+                raise ValueError("Use an existing workspace Markdown (or .tex with format='html') file no larger than 256 KiB")
             if request.delivery is not None:
                 self.workspace.resolve_delivery(request.delivery)  # Reject invalid extra artifacts before rendering.
             prefix = f"workspace/publications/{identity}"

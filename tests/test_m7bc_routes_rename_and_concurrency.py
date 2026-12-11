@@ -87,6 +87,84 @@ class TestM7BC(unittest.TestCase):
         with self.assertRaises(ValueError):
             pool.ensure_can_dispatch("task-c")
 
+    def test_delete_profile_local_env_host_crud_and_public_data(self) -> None:
+        import os
+        from simple_ar.integrations.model_settings import delete_profile, save_profile
+        from simple_ar.runtime.hosts import HostCatalog, delete_host, save_host
+        from simple_ar.ui import public_data
+
+        # public_data exposes *_env names while still redacting actual secrets
+        redacted = public_data({"api_key_env": "MY_KEY_VAR", "password_env": "SSH_PW", "api_key": "sk-123456", "password": "secret"})
+        self.assertEqual(redacted["api_key_env"], "MY_KEY_VAR")
+        self.assertEqual(redacted["password_env"], "SSH_PW")
+        self.assertEqual(redacted["api_key"], "[redacted]")
+        self.assertEqual(redacted["password"], "[redacted]")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_file = root / ".env"
+            models_path = root / "models.toml"
+            raw = b""
+            save_profile(
+                models_path, raw,
+                name="p1", endpoint="https://example.com/v1", model="m1",
+                reference="TEST_SAR_KEY_1", key="sk-test-one", default=True, env_file=env_file,
+            )
+            self.assertEqual(os.environ.get("TEST_SAR_KEY_1"), "sk-test-one")
+            self.assertIn("TEST_SAR_KEY_1=sk-test-one", env_file.read_text(encoding="utf-8"))
+
+            raw, _ = read_settings(models_path)
+            save_profile(
+                models_path, raw,
+                name="p2", endpoint="https://example.com/v1", model="m2",
+                reference="TEST_SAR_KEY_2", key="sk-test-two", default=False, env_file=env_file,
+            )
+            raw, _ = read_settings(models_path)
+            delete_profile(models_path, raw, name="p2")
+            _, cat = read_settings(models_path)
+            self.assertIsNotNone(cat)
+            self.assertEqual(list(cat.profiles.keys()), ["p1"])
+
+            hosts_path = root / "hosts.toml"
+            save_host(
+                hosts_path, host_id="gpu-box", host="10.0.0.1", port=2222, user="root",
+                password_env="TEST_SAR_SSH_PW", password="pw-value-123", env_file=env_file,
+            )
+            self.assertNotIn("pw-value-123", hosts_path.read_text(encoding="utf-8"))
+            self.assertEqual(os.environ.get("TEST_SAR_SSH_PW"), "pw-value-123")
+            hc = HostCatalog.from_file(hosts_path)
+            self.assertEqual(hc.get("gpu-box").port, 2222)
+            delete_host(hosts_path, host_id="gpu-box")
+            self.assertEqual(HostCatalog.from_file(hosts_path).host_ids(), [])
+            os.environ.pop("TEST_SAR_KEY_1", None)
+            os.environ.pop("TEST_SAR_KEY_2", None)
+            os.environ.pop("TEST_SAR_SSH_PW", None)
+
+    def test_html_export_supports_latex_tex_and_bibtex(self) -> None:
+        from simple_ar.report.html_export import export_html_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "references.bib").write_text(
+                '@article{smith2025, author={Alice Smith}, title={Agent Survey}, year={2025}, journal={ACM CSUR}}\n',
+                encoding="utf-8",
+            )
+            (src / "survey.tex").write_text(
+                "\\documentclass[sigconf]{acmart}\n\\title{LLM Research Agents}\n\\begin{document}\n"
+                "\\begin{abstract}Short abstract.\\end{abstract}\n"
+                "\\section{Intro}See \\cite{smith2025}.\n"
+                "\\begin{tabular}{ll}\\toprule Method & Score \\\\ \\midrule A & 0.9 \\\\ \\bottomrule\\end{tabular}\n"
+                "\\end{document}\n",
+                encoding="utf-8",
+            )
+            out = Path(tmp) / "out"
+            export_html_report(src, out, body_name="survey.tex", include_katex_cdn=False)
+            html_text = (out / "index.html").read_text(encoding="utf-8")
+            self.assertIn("LLM Research Agents", html_text)
+            self.assertIn("Alice Smith", html_text)
+            self.assertIn("<table>", html_text)
+
 
 if __name__ == "__main__":
     unittest.main()

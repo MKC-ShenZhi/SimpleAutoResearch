@@ -134,7 +134,7 @@ export function Sidebar({
       </div>
 
       {/* Primary New Research CTA */}
-      <div className="px-3 pb-2">
+      <div className="px-3 pb-3">
         <button
           onClick={onNewResearch}
           className="flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2 text-[13.5px] font-medium transition-all cursor-pointer"
@@ -146,21 +146,6 @@ export function Sidebar({
         >
           <Plus className="h-4 w-4" />
           <span>新建研究</span>
-        </button>
-      </div>
-
-      {/* Navigation Links */}
-      <div className="px-3 pb-3 space-y-0.5">
-        <button
-          onClick={onOpenSettings}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer"
-          style={{
-            backgroundColor: viewMode === 'settings' ? 'var(--bg-surface-hover)' : 'transparent',
-            color: viewMode === 'settings' ? 'var(--text-primary)' : 'var(--text-secondary)',
-          }}
-        >
-          <Settings className="h-4 w-4 shrink-0" />
-          <span>模型与连接设置</span>
         </button>
       </div>
 
@@ -347,25 +332,30 @@ export function Sidebar({
         )}
       </div>
 
-      {/* Bottom Footer */}
+      {/* Bottom Footer: Unified Model, Server & Theme Entry */}
       <div
-        className="flex items-center justify-between border-t px-3 py-2.5"
+        className="flex items-center justify-between gap-1.5 border-t px-2.5 py-2.5"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
         <button
           onClick={onOpenSettings}
-          className="flex items-center gap-2 min-w-0 rounded-md px-1.5 py-1 text-left transition-colors hover:opacity-100 opacity-85 cursor-pointer"
-          title={`当前默认模型: ${defaultModel}`}
+          className="flex flex-1 items-center gap-2 min-w-0 rounded-lg px-2 py-1.5 text-left transition-colors hover:opacity-100 cursor-pointer"
+          style={{
+            backgroundColor: viewMode === 'settings' ? 'var(--bg-surface-hover)' : 'transparent',
+            color: viewMode === 'settings' ? 'var(--text-primary)' : 'var(--text-secondary)',
+          }}
+          title={`模型与算力设置（当前默认：${defaultModel}）`}
         >
-          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-          <span className="truncate text-[12px] font-mono" style={{ color: 'var(--text-secondary)' }}>
-            {defaultModel}
-          </span>
+          <Settings className="h-4 w-4 shrink-0 opacity-80" />
+          <div className="min-w-0 flex-1">
+            <div className="text-[12px] font-medium leading-tight">模型与算力设置</div>
+            <div className="truncate font-mono text-[10.5px] opacity-70">{defaultModel}</div>
+          </div>
         </button>
         <button
           onClick={onToggleTheme}
           title={dark ? '切换到浅色主题' : '切换到深色主题'}
-          className="rounded-lg p-1.5 transition-colors cursor-pointer"
+          className="shrink-0 rounded-lg p-1.5 transition-colors cursor-pointer"
           style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-surface)' }}
         >
           {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}

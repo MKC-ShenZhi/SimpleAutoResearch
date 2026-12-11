@@ -182,3 +182,108 @@ class HostCatalog:
 
     def list_public(self) -> list[dict[str, Any]]:
         return [self._hosts[hid].public_summary() for hid in self.host_ids()]
+
+
+def save_host(
+    path: Path,
+    *,
+    host_id: str,
+    host: str,
+    port: int = 22,
+    user: str = "",
+    remote_root: str = "~/simple_ar_remote",
+    python: str = "python3",
+    identity_file: str = "",
+    password_env: str = "",
+    password: str = "",
+    max_pull_file_mb: float = 50.0,
+    env_file: Path | None = None,
+) -> HostProfile:
+    """Create or update an SSH host in `hosts.toml` atomically without storing plaintext passwords."""
+    import tomlkit
+    from simple_ar.core.artifacts import write_atomically
+    from simple_ar.core.locking import SessionFileLock
+
+    host_id = host_id.strip()
+    host = host.strip()
+    user = user.strip()
+    remote_root = remote_root.strip() or "~/simple_ar_remote"
+    python = python.strip() or "python3"
+    identity_file = identity_file.strip()
+    password_env = password_env.strip()
+    password = password.strip()
+
+    if not host_id or not _HOST_ID_RE.fullmatch(host_id):
+        raise ValueError("节点 ID 仅支持字母、数字、点、短横线与下划线。")
+    if not host:
+        raise ValueError("请输入远端服务器地址（host）。")
+    if password and not password_env:
+        safe_id = re.sub(r"[^A-Za-z0-9]+", "_", host_id).strip("_").upper() or "HOST"
+        password_env = f"SAR_SSH_PASSWORD_{safe_id}"
+
+    path = path.expanduser().resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with SessionFileLock(path.with_name(path.name + ".lock")):
+        if path.is_file():
+            document = tomlkit.parse(path.read_text(encoding="utf-8"))
+        else:
+            document = tomlkit.document()
+            document["version"] = 1
+        if "hosts" not in document:
+            document["hosts"] = tomlkit.table()
+        hosts_table = document["hosts"]
+        entry = hosts_table[host_id] if host_id in hosts_table else tomlkit.table()
+        entry["host"] = host
+        entry["port"] = int(port)
+        if user:
+            entry["user"] = user
+        elif "user" in entry:
+            del entry["user"]
+        entry["remote_root"] = remote_root
+        entry["python"] = python
+        entry["max_pull_file_mb"] = float(max_pull_file_mb)
+        if identity_file:
+            entry["identity_file"] = identity_file
+        elif "identity_file" in entry:
+            del entry["identity_file"]
+        if password_env:
+            entry["password_env"] = password_env
+        elif "password_env" in entry:
+            del entry["password_env"]
+        if "password" in entry:
+            del entry["password"]
+        hosts_table[host_id] = entry
+
+        updated = tomlkit.dumps(document)
+        validated = HostCatalog.from_mapping(tomllib.loads(updated), source_path=path)
+        if password:
+            if env_file is None:
+                raise ValueError("未指定项目本地 .env 路径，无法安全保存 SSH 密码。")
+            from simple_ar.integrations.local_env import upsert_local_env
+
+            upsert_local_env(env_file, password_env, password)
+        write_atomically(path, updated)
+        return validated.get(host_id)
+
+
+def delete_host(path: Path, *, host_id: str) -> None:
+    """Remove an SSH host entry from `hosts.toml` atomically."""
+    import tomlkit
+    from simple_ar.core.artifacts import write_atomically
+    from simple_ar.core.locking import SessionFileLock
+
+    host_id = host_id.strip()
+    if not host_id:
+        raise ValueError("请指定要删除的节点 ID。")
+    path = path.expanduser().resolve()
+    if not path.is_file():
+        raise ValueError(f"主机配置文件不存在：{path}")
+    with SessionFileLock(path.with_name(path.name + ".lock")):
+        document = tomlkit.parse(path.read_text(encoding="utf-8"))
+        hosts_table = document.get("hosts")
+        if not isinstance(hosts_table, dict) or host_id not in hosts_table:
+            raise ValueError(f"节点 {host_id!r} 不存在。")
+        del hosts_table[host_id]
+        updated = tomlkit.dumps(document)
+        HostCatalog.from_mapping(tomllib.loads(updated), source_path=path)
+        write_atomically(path, updated)

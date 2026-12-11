@@ -30,7 +30,8 @@ def read_settings(path: Path) -> tuple[bytes, ModelCatalog | None]:
 
 
 def save_profile(path: Path, original: bytes, *, name: str, endpoint: str, model: str,
-                 reference: str = "", key: str = "", default: bool = False) -> None:
+                 reference: str = "", key: str = "", default: bool = False,
+                 env_file: Path | None = None) -> None:
     name, endpoint, model, reference = (value.strip() for value in (name, endpoint, model, reference))
     if not name:
         raise ValueError("请输入连接名称。")
@@ -66,9 +67,56 @@ def save_profile(path: Path, original: bytes, *, name: str, endpoint: str, model
         if (default or not catalog) and (validated.api != "openai_chat" or "text" not in validated.capabilities):
             raise ValueError("桌面任务的默认模型需要支持 Chat 文本调用。")
         if key:
-            if os.environ.get(validated.api_key_env, "").strip():
-                raise ValueError("该变量已由环境提供，请在环境中轮换 Key，或为新连接使用独立凭据名称。")
-            write_key(validated.api_key_env, validated.base_url, key)
+            if env_file is not None:
+                from simple_ar.integrations.local_env import upsert_local_env
+
+                upsert_local_env(env_file, validated.api_key_env, key)
+            else:
+                if os.environ.get(validated.api_key_env, "").strip():
+                    raise ValueError("该变量已由环境提供，请在环境中轮换 Key，或为新连接使用独立凭据名称。")
+                write_key(validated.api_key_env, validated.base_url, key)
+        write_atomically(path, updated)
+
+
+def delete_profile(path: Path, original: bytes, *, name: str) -> None:
+    """Remove a model profile from models.toml atomically and keep [routes] valid."""
+    name = name.strip()
+    if not name:
+        raise ValueError("请指定要删除的连接名称。")
+    with SessionFileLock(path.with_name(path.name + ".lock")):
+        raw, catalog = read_settings(path)
+        if raw != original:
+            raise ValueError("模型目录已变化，请重新打开设置。")
+        if not catalog or name not in catalog.profiles:
+            raise ValueError(f"连接 {name!r} 不存在。")
+        if len(catalog.profiles) <= 1:
+            raise ValueError("至少需要保留一个模型连接，无法删除最后一个配置。")
+        document = tomlkit.parse(raw.decode("utf-8"))
+        del document["profiles"][name]
+        remaining = list(document["profiles"].keys())
+        fallback_text = next(
+            (
+                pname
+                for pname in remaining
+                if catalog.profiles[pname].api == "openai_chat"
+                and "text" in catalog.profiles[pname].capabilities
+            ),
+            remaining[0],
+        )
+        if "routes" in document:
+            routes = document["routes"]
+            for rkey in list(routes.keys()):
+                if routes[rkey] == name:
+                    if rkey in {"text", "default"}:
+                        routes[rkey] = fallback_text
+                    else:
+                        del routes[rkey]
+        updated = tomlkit.dumps(document)
+        try:
+            ModelCatalog.model_validate(tomllib.loads(updated))
+        except ValidationError as exc:
+            fields = ", ".join(str(row["loc"][-1]) for row in exc.errors())
+            raise ValueError(f"删除后目录校验失败，请检查 {fields}。") from None
         write_atomically(path, updated)
 
 

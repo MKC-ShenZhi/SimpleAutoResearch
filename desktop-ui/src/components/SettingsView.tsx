@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Cpu,
   KeyRound,
   Loader2,
   Plus,
@@ -8,9 +9,11 @@ import {
   Save,
   Server,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../api';
 import type { ModelSettingsProfile, ModelSettingsResponse } from '../types';
+import { HostsSettingsTab } from './HostsSettingsTab';
 
 interface SettingsViewProps {
   onUpdated: () => Promise<void>;
@@ -18,11 +21,13 @@ interface SettingsViewProps {
 }
 
 export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
+  const [activeTab, setActiveTab] = useState<'models' | 'hosts'>('models');
   const [settings, setSettings] = useState<ModelSettingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [configPathDraft, setConfigPathDraft] = useState('');
   const [switchingPath, setSwitchingPath] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
   const [selectedName, setSelectedName] = useState<string>('__new__');
   const [name, setName] = useState('');
@@ -107,11 +112,38 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
       const saved = res.settings.profiles.find((p) => p.name === name.trim()) || null;
       loadForm(saved);
       await onUpdated();
-      onNotify(`模型连接 “${name.trim()}” 已保存`);
+      onNotify(
+        apiKey.trim()
+          ? `模型连接 “${name.trim()}” 已保存，API Key 已写入项目 .env 并热生效`
+          : `模型连接 “${name.trim()}” 已保存`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '保存失败', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDeleteProfile = async (profileName: string) => {
+    if (!settings) return;
+    try {
+      const res = await api.deleteModelProfile(settings.catalog_sha256, profileName);
+      setConfirmDelete(null);
+      setSettings(res.settings);
+      setRouteDraft({
+        text: res.settings.routes?.text || res.settings.default_text || '',
+        vision: res.settings.routes?.vision || '',
+        review: res.settings.routes?.review || '',
+        writing: res.settings.routes?.writing || '',
+        code: res.settings.routes?.code || '',
+      });
+      if (selectedName === profileName) {
+        loadForm(res.settings.profiles.find((p) => p.is_default) || res.settings.profiles[0] || null);
+      }
+      await onUpdated();
+      onNotify(`已删除模型连接 “${profileName}”`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '删除连接失败', 'error');
     }
   };
 
@@ -120,7 +152,7 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
       return (
         <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-400">
           <ShieldCheck className="h-3 w-3" />
-          环境变量
+          本地 .env 就绪
         </span>
       );
     }
@@ -128,7 +160,7 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
       return (
         <span className="inline-flex items-center gap-1 rounded-full border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-[11px] text-blue-400">
           <KeyRound className="h-3 w-3" />
-          Windows 凭据库
+          凭据库就绪
         </span>
       );
     }
@@ -165,50 +197,87 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
         className="flex shrink-0 flex-col gap-2.5 border-b px-6 py-4"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex items-center justify-between">
-          <h1 className="text-[17px] font-semibold">模型与连接设置</h1>
-          <button
-            onClick={() => void fetchSettings()}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12.5px] cursor-pointer"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            <span>刷新</span>
-          </button>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-4">
+            <h1 className="text-[17px] font-semibold">模型与算力设置</h1>
+            <div
+              className="inline-flex rounded-xl border p-0.5 text-[12.5px]"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+            >
+              <button
+                type="button"
+                onClick={() => setActiveTab('models')}
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: activeTab === 'models' ? 'var(--accent-soft)' : 'transparent',
+                  color: activeTab === 'models' ? 'var(--accent)' : 'var(--text-secondary)',
+                }}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>模型与路由</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('hosts')}
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: activeTab === 'hosts' ? 'var(--accent-soft)' : 'transparent',
+                  color: activeTab === 'hosts' ? 'var(--accent)' : 'var(--text-secondary)',
+                }}
+              >
+                <Cpu className="h-3.5 w-3.5" />
+                <span>远端服务器 (SSH / GPU)</span>
+              </button>
+            </div>
+          </div>
+          {activeTab === 'models' && (
+            <button
+              onClick={() => void fetchSettings()}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12.5px] cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>刷新</span>
+            </button>
+          )}
         </div>
-        <div className="flex items-center gap-2">
-          <span className="shrink-0 text-[12px]" style={{ color: 'var(--text-muted)' }}>
-            配置文件：
-          </span>
-          <input
-            value={configPathDraft}
-            onChange={(e) => setConfigPathDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void handleSwitchConfigPath();
-              }
-            }}
-            placeholder="输入 models.toml 路径（如项目内 .local/models.toml）"
-            className="flex-1 rounded-lg border px-2.5 py-1 font-mono text-[12px] outline-none"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-          />
-          <button
-            onClick={() => void handleSwitchConfigPath()}
-            disabled={switchingPath || configPathDraft.trim() === (settings?.path || '')}
-            className="shrink-0 rounded-lg border px-3 py-1 text-[12px] font-medium disabled:opacity-40 cursor-pointer"
-            style={{
-              borderColor: 'var(--accent)',
-              backgroundColor: 'var(--accent-soft)',
-              color: 'var(--accent)',
-            }}
-          >
-            {switchingPath ? '切换中…' : '切换路径'}
-          </button>
-        </div>
+        {activeTab === 'models' && (
+          <div className="flex items-center gap-2">
+            <span className="shrink-0 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+              配置文件：
+            </span>
+            <input
+              value={configPathDraft}
+              onChange={(e) => setConfigPathDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSwitchConfigPath();
+                }
+              }}
+              placeholder="输入 models.toml 路径（如项目内 .local/models.toml）"
+              className="flex-1 rounded-lg border px-2.5 py-1 font-mono text-[12px] outline-none"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+            />
+            <button
+              onClick={() => void handleSwitchConfigPath()}
+              disabled={switchingPath || configPathDraft.trim() === (settings?.path || '')}
+              className="shrink-0 rounded-lg border px-3 py-1 text-[12px] font-medium disabled:opacity-40 cursor-pointer"
+              style={{
+                borderColor: 'var(--accent)',
+                backgroundColor: 'var(--accent-soft)',
+                color: 'var(--accent)',
+              }}
+            >
+              {switchingPath ? '切换中…' : '切换路径'}
+            </button>
+          </div>
+        )}
       </header>
 
-      {loading ? (
+      {activeTab === 'hosts' ? (
+        <HostsSettingsTab onNotify={onNotify} />
+      ) : loading ? (
         <div className="flex flex-1 items-center justify-center gap-2" style={{ color: 'var(--text-muted)' }}>
           <Loader2 className="h-4 w-4 animate-spin" />
           <span>读取配置中…</span>
@@ -235,32 +304,74 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
 
             {(settings?.profiles || []).map((p) => {
               const active = selectedName === p.name;
+              const canDelete = (settings?.profiles.length || 0) > 1;
               return (
-                <button
+                <div
                   key={p.name}
-                  onClick={() => loadForm(p)}
-                  className="flex w-full flex-col gap-1 rounded-xl border p-3 text-left transition-colors cursor-pointer"
+                  className="group relative rounded-xl border transition-colors"
                   style={{
                     backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
                     borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
                   }}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-semibold text-[13.5px]">{p.name}</span>
-                    {p.is_default && (
-                      <span
-                        className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium"
-                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                      >
-                        默认
-                      </span>
-                    )}
-                  </div>
-                  <div className="truncate font-mono text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                    {p.model}
-                  </div>
-                  <div className="mt-0.5">{credBadge(p.credential_source)}</div>
-                </button>
+                  <button
+                    onClick={() => loadForm(p)}
+                    className="flex w-full flex-col gap-1 p-3 pr-9 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-semibold text-[13.5px]">{p.name}</span>
+                      {p.is_default && (
+                        <span
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                          style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        >
+                          默认
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate font-mono text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                      {p.model}
+                    </div>
+                    <div className="mt-0.5">{credBadge(p.credential_source)}</div>
+                  </button>
+                  {canDelete && (
+                    <button
+                      type="button"
+                      title="删除此模型连接"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDelete(p.name);
+                      }}
+                      className="absolute right-2 top-2.5 rounded p-1 opacity-0 transition-opacity group-hover:opacity-75 hover:!opacity-100 text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  {confirmDelete === p.name && (
+                    <div
+                      className="mx-2 mb-2 flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11.5px]"
+                      style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface-hover)' }}
+                    >
+                      <span>确认删除？</span>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(null)}
+                          className="rounded px-1.5 py-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteProfile(p.name)}
+                          className="rounded bg-rose-600 px-2 py-0.5 text-white hover:bg-rose-500 cursor-pointer"
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -314,31 +425,35 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
                 </label>
 
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-[12.5px] font-medium">凭据环境变量名（可选）</span>
-                  <input
-                    value={apiKeyEnv}
-                    onChange={(e) => setApiKeyEnv(e.target.value)}
-                    placeholder="例如：BLSC_API_KEY（留空则自动生成）"
-                    className="rounded-xl border px-3.5 py-2 font-mono text-[13px] outline-none"
-                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-[12.5px] font-medium">API Key（安全存入 Windows 凭据管理器，不写明文文件）</span>
+                  <span className="text-[12.5px] font-medium">
+                    API Key（保存在项目本地 <code className="font-mono">.env</code>，不写入系统环境变量，保存即热生效）
+                  </span>
                   <input
                     type="password"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
                     placeholder={
                       currentProfile?.credential_source === 'env'
-                        ? '当前已由系统环境变量提供（无需在此重复填写）'
+                        ? '已配置（来自项目 .env）；直接输入新 Key 可热覆盖，留空保持不变'
                         : currentProfile?.credential_source === 'keyring'
-                        ? '已保存至 Windows 凭据库，留空表示保持不变'
+                        ? '已配置（凭据库）；输入新 Key 将迁入项目 .env，留空保持不变'
                         : '输入 API Key...'
                     }
                     className="rounded-xl border px-3.5 py-2 font-mono text-[13px] outline-none"
                     style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                    .env 凭据键名（可选，仅标识存储在项目 .env 中的字段名，留空自动生成）
+                  </span>
+                  <input
+                    value={apiKeyEnv}
+                    onChange={(e) => setApiKeyEnv(e.target.value)}
+                    placeholder="例如：OPENAI_CODEX_API_KEY（留空则自动生成）"
+                    className="rounded-xl border px-3.5 py-1.5 font-mono text-[12px] outline-none"
+                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
                   />
                 </label>
 
@@ -374,7 +489,7 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
       )}
 
       {/* Role-Based Model Routes Card */}
-      {settings && settings.profiles.length > 0 && (
+      {activeTab === 'models' && settings && settings.profiles.length > 0 && (
         <div
           className="mt-5 rounded-2xl border p-5"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}

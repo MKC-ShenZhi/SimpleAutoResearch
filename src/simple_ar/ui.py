@@ -65,7 +65,8 @@ def public_text(text: str) -> str:
 
 def public_data(value):
     if isinstance(value, dict):
-        return {key: ('[redacted]' if re.search(r'(?i)api[_-]?key|password|secret|access_token', key)
+        return {key: ('[redacted]' if (not key.lower().endswith('_env')
+                                      and re.search(r'(?i)api[_-]?key|password|secret|access_token', key))
                       else public_data(item)) for key, item in value.items()}
     if isinstance(value, list):
         return [public_data(item) for item in value]
@@ -202,7 +203,19 @@ class Workspace:
             reference=str(data.get('api_key_env', '')),
             key=str(data.get('api_key', '')),
             default=bool(data.get('default', False)),
+            env_file=self.project / '.env',
         )
+        return dict(settings=self.model_settings(), profiles=self.profiles())
+
+    def delete_model_profile(self, data: dict) -> dict:
+        from simple_ar.integrations.model_settings import delete_profile, read_settings, settings_path
+
+        path = settings_path()
+        raw, _ = read_settings(path)
+        expected_sha = data.get('catalog_sha256')
+        if expected_sha and hashlib.sha256(raw).hexdigest() != expected_sha:
+            raise ValueError('模型目录已变化，请刷新设置后重试。')
+        delete_profile(path, raw, name=str(data.get('name', '')))
         return dict(settings=self.model_settings(), profiles=self.profiles())
 
     def set_models_config_path(self, data: dict) -> dict:
@@ -263,6 +276,54 @@ class Workspace:
         profile = HostCatalog.discover(self.project).get(host_id)
         backend = SSHRemoteBackend(profile)
         return backend.telemetry().to_dict()
+
+    def _hosts_config_path(self) -> Path:
+        from simple_ar.runtime.hosts import HostCatalog
+
+        catalog = HostCatalog.discover(self.project)
+        if catalog.source_path is not None:
+            return catalog.source_path
+        explicit = os.environ.get('SIMPLE_AR_HOSTS_CONFIG', '').strip()
+        if explicit:
+            return Path(explicit).expanduser().resolve()
+        return (self.project / '.local' / 'hosts.toml').resolve()
+
+    def save_host_entry(self, data: dict) -> dict:
+        from simple_ar.runtime.hosts import save_host
+
+        path = self._hosts_config_path()
+        port_raw = data.get('port', 22)
+        try:
+            port = int(port_raw)
+        except (TypeError, ValueError):
+            raise ValueError('SSH 端口必须是 1-65535 的整数。') from None
+        max_pull_raw = data.get('max_pull_file_mb', 50.0)
+        try:
+            max_pull = float(max_pull_raw)
+        except (TypeError, ValueError):
+            max_pull = 50.0
+        save_host(
+            path,
+            host_id=str(data.get('host_id', '')),
+            host=str(data.get('host', '')),
+            port=port,
+            user=str(data.get('user', '')),
+            remote_root=str(data.get('remote_root', '~/simple_ar_remote')),
+            python=str(data.get('python', 'python3')),
+            identity_file=str(data.get('identity_file', '')),
+            password_env=str(data.get('password_env', '')),
+            password=str(data.get('password', '')),
+            max_pull_file_mb=max_pull,
+            env_file=self.project / '.env',
+        )
+        return self.hosts()
+
+    def delete_host_entry(self, data: dict) -> dict:
+        from simple_ar.runtime.hosts import delete_host
+
+        path = self._hosts_config_path()
+        delete_host(path, host_id=str(data.get('host_id', '')))
+        return self.hosts()
 
     def figures(self, name: str) -> list[dict]:
         """Discover reproducible figure bundles (image + generator script + revisions)."""
@@ -653,10 +714,16 @@ class Workspace:
         name = data.get('task', '')
         if op == 'save_model_profile':
             return self.save_model_profile(data)
+        if op == 'delete_model_profile':
+            return self.delete_model_profile(data)
         if op == 'save_model_routes':
             return self.save_model_routes(data)
         if op == 'set_models_config_path':
             return self.set_models_config_path(data)
+        if op == 'save_host':
+            return self.save_host_entry(data)
+        if op == 'delete_host':
+            return self.delete_host_entry(data)
         if op == 'rename_task':
             from simple_ar.core.artifacts import read_json, write_json
 
@@ -1105,7 +1172,7 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
             except PermissionError:
                 self.send(403, {'error': 'Local host/origin/session protection rejected request'})
             except ValueError as exc:
-                if op in {'save_model_profile', 'save_model_routes', 'set_models_config_path', 'rename_task', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task', 'revise_figure'} and str(exc):
+                if op in {'save_model_profile', 'delete_model_profile', 'save_model_routes', 'set_models_config_path', 'save_host', 'delete_host', 'rename_task', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task', 'revise_figure'} and str(exc):
                     self.send(400, {'error': public_text(str(exc))})
                 else:
                     self.send(400, {'error': 'Action rejected; check confirmation, caps, current proposal and original task records'})

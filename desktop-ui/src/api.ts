@@ -251,6 +251,36 @@ export const api = {
       ...payload,
     }),
 
+  deleteModelProfile: (catalogSha256: string, name: string) =>
+    apiPost<{ settings: ModelSettingsResponse; profiles: ModelProfileSummary[] }>({
+      op: 'delete_model_profile',
+      catalog_sha256: catalogSha256,
+      name,
+    }),
+
+  saveHost: (payload: {
+    host_id: string;
+    host: string;
+    port: number;
+    user: string;
+    remote_root: string;
+    python: string;
+    identity_file: string;
+    password_env: string;
+    password: string;
+    max_pull_file_mb: number;
+  }) =>
+    apiPost<HostsResponse>({
+      op: 'save_host',
+      ...payload,
+    }),
+
+  deleteHost: (hostId: string) =>
+    apiPost<HostsResponse>({
+      op: 'delete_host',
+      host_id: hostId,
+    }),
+
   setModelsConfigPath: (path: string) =>
     apiPost<{ settings: ModelSettingsResponse; profiles: ModelProfileSummary[] }>({
       op: 'set_models_config_path',

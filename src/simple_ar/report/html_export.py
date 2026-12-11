@@ -414,6 +414,134 @@ def _strip_yaml_frontmatter(markdown_text: str) -> tuple[str, str | None]:
     return markdown_text[match.end():], fm_title
 
 
+def _parse_bibtex_entries(bib_path: Path) -> dict[str, str]:
+    """Extract concise human-readable citations keyed by BibTeX citekey."""
+    if not bib_path.is_file():
+        return {}
+    text = bib_path.read_text(encoding="utf-8", errors="replace")
+    entries: dict[str, str] = {}
+    for match in re.finditer(r"@\w+\s*\{\s*([^,\s]+)\s*,", text):
+        key = match.group(1).strip()
+        start = match.end()
+        depth = 1
+        pos = start
+        while pos < len(text) and depth > 0:
+            ch = text[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            pos += 1
+        body = text[start : max(start, pos - 1)]
+
+        def _field(name: str) -> str:
+            m = re.search(rf"(?i)\b{name}\s*=\s*(\{{([^{{}}]*|\{{[^{{}}]*\}})*\}}|\"[^\"]*\")", body)
+            if not m:
+                return ""
+            val = m.group(1).strip().strip("{}\"").replace("{", "").replace("}", "")
+            return re.sub(r"\s+", " ", val).strip()
+
+        author = _field("author")
+        title = _field("title")
+        year = _field("year")
+        venue = _field("booktitle") or _field("journal") or _field("eprint")
+        parts = [p for p in (author, f"({year})" if year else "", f'"{title}"' if title else "", venue) if p]
+        entries[key] = ". ".join(parts) if parts else key
+    return entries
+
+
+def _latex_to_markdown_for_html(tex_text: str, *, source_dir: Path) -> tuple[str, str | None]:
+    """Convert a LaTeX manuscript (`.tex` + optional `references.bib`) to Markdown for HTML export."""
+    # Strip % comments (not escaped \%)
+    lines = [re.sub(r"(?<!\\)%.*$", "", ln) for ln in tex_text.splitlines()]
+    clean = "\n".join(lines)
+
+    title_match = re.search(r"\\title(?:\[[^\]]*\])?\{((?:[^{}]|\{[^{}]*\})*)\}", clean)
+    tex_title = re.sub(r"\s+", " ", title_match.group(1)).strip() if title_match else None
+
+    body_match = re.search(r"\\begin\{document\}(.*?)\\end\{document\}", clean, re.DOTALL)
+    body = body_match.group(1) if body_match else clean
+
+    # Resolve citations against adjacent references.bib if present
+    bib_entries = _parse_bibtex_entries(source_dir / "references.bib")
+    cited_order: list[str] = []
+
+    def _cite_repl(match: re.Match[str]) -> str:
+        keys = [k.strip() for k in match.group(1).split(",") if k.strip()]
+        nums: list[str] = []
+        for k in keys:
+            if k not in cited_order:
+                cited_order.append(k)
+            nums.append(str(cited_order.index(k) + 1))
+        return f"[{', '.join(nums)}]"
+
+    body = re.sub(r"\\cite[pt]?(?:\[[^\]]*\])*\{([^}]+)\}", _cite_repl, body)
+
+    # Convert tabular environments to Markdown tables
+    def _tabular_repl(match: re.Match[str]) -> str:
+        raw_tab = match.group(1)
+        raw_tab = re.sub(r"\\(?:toprule|midrule|bottomrule|hline|cline\{[^}]*\})", "", raw_tab)
+        rows = [r.strip() for r in re.split(r"\\\\", raw_tab) if r.strip()]
+        md_rows: list[str] = []
+        for idx, row in enumerate(rows):
+            cells = [re.sub(r"\s+", " ", c.strip()) for c in row.split("&")]
+            if not any(cells):
+                continue
+            md_rows.append("| " + " | ".join(cells) + " |")
+            if idx == 0:
+                md_rows.append("| " + " | ".join("---" for _ in cells) + " |")
+        return "\n\n" + "\n".join(md_rows) + "\n\n" if md_rows else ""
+
+    body = re.sub(
+        r"\\begin\{tabular\*?\}(?:\{[^}]*\}){1,2}(.*?)\\end\{tabular\*?\}",
+        _tabular_repl,
+        body,
+        flags=re.DOTALL,
+    )
+
+    # Convert \includegraphics to Markdown image (preferring adjacent .png if .pdf is referenced)
+    def _img_repl(match: re.Match[str]) -> str:
+        target = match.group(1).strip()
+        p = source_dir / target
+        if p.suffix.lower() == ".pdf" or not p.suffix:
+            for ext in (".png", ".jpg", ".jpeg", ".svg", ".webp"):
+                alt = p.with_suffix(ext)
+                if alt.is_file():
+                    target = alt.relative_to(source_dir).as_posix()
+                    break
+        return f"\n\n![Figure]({target})\n\n"
+
+    body = re.sub(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", _img_repl, body)
+
+    # Structural blocks
+    body = re.sub(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", r"\n\n## Abstract\n\n\1\n\n", body, flags=re.DOTALL)
+    body = re.sub(r"\\section\*?\{([^}]+)\}", r"\n\n## \1\n\n", body)
+    body = re.sub(r"\\subsection\*?\{([^}]+)\}", r"\n\n### \1\n\n", body)
+    body = re.sub(r"\\subsubsection\*?\{([^}]+)\}", r"\n\n#### \1\n\n", body)
+    body = re.sub(r"\\caption\{((?:[^{}]|\{[^{}]*\})*)\}", r"\n*\1*\n", body)
+    body = re.sub(r"\\item\s+", "\n- ", body)
+    body = re.sub(r"\\textbf\{((?:[^{}]|\{[^{}]*\})*)\}", r"**\1**", body)
+    body = re.sub(r"\\(?:textit|emph)\{((?:[^{}]|\{[^{}]*\})*)\}", r"*\1*", body)
+    body = re.sub(r"\\texttt\{((?:[^{}]|\{[^{}]*\})*)\}", r"`\1`", body)
+    body = re.sub(r"\\href\{([^}]+)\}\{([^}]+)\}", r"[\2](\1)", body)
+    body = re.sub(r"\\url\{([^}]+)\}", r"`\1`", body)
+    # Strip boilerplate commands & environment wrappers while keeping content
+    body = re.sub(r"\\(?:maketitle|tableofcontents|centering|label\{[^}]*\}|bibliographystyle\{[^}]*\}|bibliography\{[^}]*\})", "", body)
+    body = re.sub(r"\\(?:begin|end)\{(?:figure\*?|table\*?|itemize|enumerate|center|quote)\}(?:\[[^\]]*\])?", "", body)
+    body = body.replace("\\%", "%").replace("\\_", "_").replace("\\&", "&")
+
+    parts = []
+    if tex_title:
+        parts.append(f"# {tex_title}\n")
+    parts.append(body.strip())
+    if cited_order:
+        ref_lines = ["\n## References\n"]
+        for idx, key in enumerate(cited_order, 1):
+            ref_lines.append(f"{idx}. {bib_entries.get(key, key)}")
+        parts.append("\n".join(ref_lines))
+    return "\n\n".join(parts), tex_title
+
+
 def export_html_report(
     source_dir: Path,
     output_dir: Path,
@@ -426,7 +554,7 @@ def export_html_report(
     resolve_image: Callable[[Path], Path] | None = None,
     include_katex_cdn: bool = True,
 ) -> dict[str, Any]:
-    """Export workspace Markdown + referenced images into a standalone academic HTML file."""
+    """Export workspace Markdown or LaTeX (`.tex`) + referenced images into a standalone academic HTML file."""
     if theme not in HTML_THEMES:
         raise ReportExportError(
             f"Unsupported HTML theme {theme!r}; choose from {', '.join(sorted(HTML_THEMES))}"
@@ -435,9 +563,12 @@ def export_html_report(
     output_dir = Path(output_dir).resolve()
     source_path = source_dir / body_name
     if not source_path.is_file():
-        raise ReportExportError(f"Markdown source not found: {source_path}")
-    markdown_text = source_path.read_text(encoding="utf-8")
-    markdown_text, fm_title = _strip_yaml_frontmatter(markdown_text)
+        raise ReportExportError(f"Report source not found: {source_path}")
+    raw_text = source_path.read_text(encoding="utf-8")
+    if source_path.suffix.lower() == ".tex":
+        markdown_text, fm_title = _latex_to_markdown_for_html(raw_text, source_dir=source_dir)
+    else:
+        markdown_text, fm_title = _strip_yaml_frontmatter(raw_text)
 
     embedded_images: list[str] = []
 
