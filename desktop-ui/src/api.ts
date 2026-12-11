@@ -166,14 +166,16 @@ export const api = {
       process_invocations?: number;
       process_wall_seconds?: number;
     },
-    reason = '用户在桌面工作台追加额度并继续任务'
+    autoResume = true,
+    reason?: string
   ) =>
-    apiPost<{ task: string; authorized: Record<string, number>; message: string }>({
+    apiPost<{ task: string; authorized: Record<string, number>; auto_resume?: boolean; message: string }>({
       op: 'authorize_remaining',
       task,
       authorization_id: crypto.randomUUID(),
       allowances,
-      reason,
+      auto_resume: autoResume,
+      reason: reason || (autoResume ? '用户在桌面工作台追加额度并继续任务' : '用户在桌面工作台仅追加剩余额度'),
     }),
 
   setAutoApprove: (task: string, autoApprove: boolean) =>

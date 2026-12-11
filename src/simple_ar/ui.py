@@ -887,21 +887,22 @@ class Workspace:
             receipt = ToolApplication.submit_feedback(root, submission_id=data['submission_id'],
                 feedback=data['feedback'], independent_review_required=data.get('independent_review_required'))
             result = {'task': name, 'submission': receipt,
-                'message': 'Feedback received; adoption remains pending at a safe action boundary'}
+                'message': '意见已加入排队，当前步骤完成后将立即采纳'}
             with self.lock:
                 if receipt['status'] == 'applied':
-                    result['message'] = 'Feedback was already adopted; no duplicate execution dispatched'
+                    result['message'] = '该意见已被采纳，无需重复提交'
                 elif self.pool.is_live(name):
-                    result['message'] += '; use resume if this task has no active worker'
+                    result['message'] = '意见已加入排队，当前步骤完成后将立即采纳'
                 elif self.pool.live_count() >= self.pool.max_concurrent:
-                    result['message'] += '; max concurrent workers reached, resume when a slot frees'
+                    result['message'] = '意见已保存，但当前已达最大并行任务数，稍后可手动点击继续'
                 else:
                     try:
                         self.validate_sources(root)
                     except (OSError, ValueError, KeyError, TypeError):
-                        result['message'] += '; restore launch read grants before resuming execution'
+                        result['message'] = '意见已保存；请先恢复原始目录授权后再继续执行'
                     else:
                         self.dispatch(name, root, {'submission_id': data['submission_id']})
+                        result['message'] = '反馈已提交并继续执行'
             return result
         if op == 'stop':
             with self.lock:
@@ -909,7 +910,7 @@ class Workspace:
                 if not worker or not worker[0].is_alive():
                     raise ValueError('No local worker; external processes are not controlled here')
                 worker[1].set()
-            return {'message': 'Stop requested at next action boundary; provider/process not cancelled'}
+            return {'message': '已请求安全暂停，等待当前步骤完成后自动保存并暂停'}
         with self.lock:
             if op in {'preview_create', 'create'}:
                 if self.pool.live_count() >= self.pool.max_concurrent:
@@ -981,13 +982,26 @@ class Workspace:
                         raise ValueError(f'追加额度必须为正数：{dim}')
                     allowances[dim] = float(val) if dim == 'process_wall_seconds' else int(val)
                 auth_id = str(data.get('authorization_id') or secrets.token_hex(8))
-                reason = str(data.get('reason') or '用户在桌面工作台追加额度并继续任务').strip()
-                self.dispatch(name, root, {
-                    'resource_allowances': allowances,
-                    'authorization_id': auth_id,
-                    'authorization_reason': reason,
-                })
-                return {'task': name, 'authorized': allowances, 'message': '已追加额度并继续执行'}
+                auto_resume = data.get('auto_resume', True) is not False
+                default_reason = '用户在桌面工作台追加额度并继续任务' if auto_resume else '用户在桌面工作台仅追加剩余额度'
+                reason = str(data.get('reason') or default_reason).strip()
+                if auto_resume:
+                    self.dispatch(name, root, {
+                        'resource_allowances': allowances,
+                        'authorization_id': auth_id,
+                        'authorization_reason': reason,
+                    })
+                    return {'task': name, 'authorized': allowances, 'auto_resume': True, 'message': '已追加额度并继续执行'}
+                # Official standalone capacity grant: commits to BudgetLedger
+                # without dispatching any model or tool call.
+                ToolApplication.load(root).run(
+                    resource_allowances=allowances,
+                    authorization_id=auth_id,
+                    authorization_reason=reason,
+                    should_stop=lambda: True,
+                    progress=lambda _: None,
+                )
+                return {'task': name, 'authorized': allowances, 'auto_resume': False, 'message': '已追加剩余额度（未自动续跑，可随时发送新指令）'}
             if op not in {'resume', 'approve', 'reject'}:
                 raise ValueError('Unsupported operation')
             kwargs = {}

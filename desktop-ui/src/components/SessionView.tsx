@@ -194,7 +194,7 @@ export function SessionView({
     }
     try {
       setBusy('authorize');
-      const res = await api.authorizeRemaining(snapshot.task, allowances);
+      const res = await api.authorizeRemaining(snapshot.task, allowances, true);
       onNotify(res.message || '已追加额度并继续执行');
       await onReload();
     } catch (err) {
@@ -204,11 +204,14 @@ export function SessionView({
     }
   };
 
-  const handleAuthorizeDirect = async (allowances: { llm_requests?: number; total_tokens?: number }) => {
+  const handleAuthorizeDirect = async (
+    allowances: { llm_requests?: number; total_tokens?: number },
+    autoResume: boolean
+  ) => {
     try {
       setBusy('authorize');
-      const res = await api.authorizeRemaining(snapshot.task, allowances);
-      onNotify(res.message || '已追加额度并继续执行');
+      const res = await api.authorizeRemaining(snapshot.task, allowances, autoResume);
+      onNotify(res.message || (autoResume ? '已追加额度并继续执行' : '已追加剩余额度'));
       await onReload();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '追加额度失败', 'error');
@@ -748,22 +751,47 @@ export function SessionView({
             </div>
           )}
 
+          {/* Queued (Pending Adoption) Feedback Bubbles */}
+          {(snapshot.feedback_submissions || [])
+            .filter((s) => s.status !== 'applied' && s.feedback)
+            .map((sub, si) => (
+              <div key={sub.submission_id || `pending-fb-${si}`} className="flex justify-end">
+                <div
+                  className="max-w-[82%] rounded-2xl border px-4 py-3 text-[13.5px] leading-relaxed"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'rgba(245, 158, 11, 0.45)',
+                  }}
+                >
+                  <div className="mb-1 flex items-center gap-2 text-[11px] font-medium text-amber-400">
+                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+                    <span>
+                      {snapshot.worker_live
+                        ? '已排队 · 等待当前步骤完成后立即采纳'
+                        : '待采纳意见 · 点击「继续」后生效'}
+                    </span>
+                  </div>
+                  <div className="whitespace-pre-wrap">{sub.feedback}</div>
+                </div>
+              </div>
+            ))}
+
           {/* Running Indicator */}
           {snapshot.worker_live && (
             <div
               className="flex items-center justify-between rounded-xl border px-4 py-2.5 text-[13px]"
               style={{
                 backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
+                borderColor: snapshot.stop_requested ? 'rgba(245, 158, 11, 0.45)' : 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
               }}
             >
               <div className="min-w-0 flex-1 pr-3">
                 <div className="flex items-center gap-2">
-                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: 'var(--accent)' }} />
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: snapshot.stop_requested ? '#f59e0b' : 'var(--accent)' }} />
                   <span>
                     {snapshot.stop_requested
-                      ? '已请求打断，正在当前操作边界安全保存并暂停…'
+                      ? '已请求安全暂停：正在等待当前模型/命令返回后落盘暂停（不丢进度）…'
                       : '研究任务正在推进中，界面将自动刷新最新回执与成果…'}
                   </span>
                 </div>
@@ -776,16 +804,6 @@ export function SessionView({
                   </div>
                 )}
               </div>
-              {!snapshot.stop_requested && (
-                <button
-                  onClick={handlePause}
-                  disabled={busy === 'stop'}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[12px] font-medium text-rose-400 hover:bg-rose-500/20 cursor-pointer"
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                  <span>打断暂停</span>
-                </button>
-              )}
             </div>
           )}
 
@@ -837,6 +855,7 @@ export function SessionView({
               <BudgetRingPopover
                 summary={resSummary}
                 workerLive={snapshot.worker_live}
+                taskStatus={snapshot.manifest.status}
                 busy={busy === 'authorize'}
                 onAuthorize={handleAuthorizeDirect}
               />
@@ -876,31 +895,31 @@ export function SessionView({
                 </div>
               )}
 
-              {snapshot.worker_live && !feedback.trim() ? (
+              {snapshot.worker_live && (
                 <button
                   onClick={handlePause}
                   disabled={busy === 'stop' || snapshot.stop_requested}
-                  title="在安全边界打断并暂停当前任务"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-1.5 text-[12.5px] font-medium text-rose-400 hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
+                  title="在安全边界暂停当前任务（等待当前步骤落盘后停止）"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/12 px-3 py-1.5 text-[12.5px] font-medium text-rose-400 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
                 >
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                  <span>{snapshot.stop_requested ? '暂停中…' : '停止'}</span>
-                </button>
-              ) : (
-                <button
-                  onClick={handleSendFeedback}
-                  disabled={busy === 'feedback' || !feedback.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-35 cursor-pointer"
-                  style={{ backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)' }}
-                >
-                  {busy === 'feedback' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  )}
-                  <span>发送反馈</span>
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>{snapshot.stop_requested ? '暂停中…' : '安全暂停'}</span>
                 </button>
               )}
+              <button
+                onClick={handleSendFeedback}
+                disabled={busy === 'feedback' || !feedback.trim()}
+                title={snapshot.worker_live ? '将意见加入排队，当前步骤完成后立即采纳' : '发送意见并继续任务'}
+                className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-35 cursor-pointer"
+                style={{ backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)' }}
+              >
+                {busy === 'feedback' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ArrowUp className="h-3.5 w-3.5" />
+                )}
+                <span>{snapshot.worker_live ? '排队发送' : '发送并继续'}</span>
+              </button>
             </div>
           </div>
         </div>
