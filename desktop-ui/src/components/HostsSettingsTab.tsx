@@ -12,7 +12,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { api } from '../api';
-import type { HostProbeResult, HostSummary, HostsResponse } from '../types';
+import type { HostProbeResult, HostProfileSummary, HostsResponse } from '../types';
 
 interface HostsSettingsTabProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
@@ -23,7 +23,7 @@ export function HostsSettingsTab({ onNotify }: HostsSettingsTabProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [probing, setProbing] = useState<string | null>(null);
-  const [probeResult, setProbeResult] = useState<Record<string, HostProbeResult>>({});
+  const [probeResult, setProbeResult] = useState<Record<string, { ok: boolean; data?: HostProbeResult; error?: string }>>({});
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string>('__new__');
@@ -38,7 +38,7 @@ export function HostsSettingsTab({ onNotify }: HostsSettingsTabProps) {
   const [password, setPassword] = useState('');
   const [maxPullMb, setMaxPullMb] = useState('50');
 
-  const loadForm = (item: HostSummary | null) => {
+  const loadForm = (item: HostProfileSummary | null) => {
     if (!item) {
       setSelectedId('__new__');
       setHostId('');
@@ -139,14 +139,12 @@ export function HostsSettingsTab({ onNotify }: HostsSettingsTabProps) {
     try {
       setProbing(id);
       const res = await api.probeHost(id);
-      setProbeResult((prev) => ({ ...prev, [id]: res }));
-      if (res.reachable) {
-        onNotify(`节点 “${id}” 连通正常${res.gpus?.length ? `（检测到 ${res.gpus.length} 张 GPU）` : ''}`);
-      } else {
-        onNotify(res.error || `节点 “${id}” 无法连接`, 'error');
-      }
+      setProbeResult((prev) => ({ ...prev, [id]: { ok: true, data: res } }));
+      onNotify(`节点 “${id}” 连通正常${res.gpu_summary ? `（${res.gpu_summary}）` : ''}`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '探针检测失败', 'error');
+      const msg = err instanceof Error ? err.message : '探针检测失败';
+      setProbeResult((prev) => ({ ...prev, [id]: { ok: false, error: msg } }));
+      onNotify(msg, 'error');
     } finally {
       setProbing(null);
     }
@@ -218,10 +216,10 @@ export function HostsSettingsTab({ onNotify }: HostsSettingsTabProps) {
                   {probe && (
                     <span
                       className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                        probe.reachable ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
+                        probe.ok ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
                       }`}
                     >
-                      {probe.reachable ? '在线' : '离线'}
+                      {probe.ok ? '在线' : '离线'}
                     </span>
                   )}
                 </div>
@@ -297,17 +295,17 @@ export function HostsSettingsTab({ onNotify }: HostsSettingsTabProps) {
               className="rounded-xl border px-3.5 py-2.5 text-[12px]"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
             >
-              {probeResult[currentHost.host_id].reachable ? (
+              {probeResult[currentHost.host_id].ok && probeResult[currentHost.host_id].data ? (
                 <div className="flex flex-wrap items-center gap-3 text-emerald-400">
                   <span className="inline-flex items-center gap-1 font-medium">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> SSH 连通正常
+                    <CheckCircle2 className="h-3.5 w-3.5" /> SSH 连通正常（{probeResult[currentHost.host_id].data!.platform}）
                   </span>
-                  {probeResult[currentHost.host_id].gpus?.map((g, i) => (
-                    <span key={i} className="inline-flex items-center gap-1 font-mono text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                  {probeResult[currentHost.host_id].data!.gpu_summary && (
+                    <span className="inline-flex items-center gap-1 font-mono text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
                       <Cpu className="h-3.5 w-3.5 text-blue-400" />
-                      {g.name} ({Math.round((g.memory_total_mb || 0) / 1024)} GB)
+                      {probeResult[currentHost.host_id].data!.gpu_summary}
                     </span>
-                  ))}
+                  )}
                 </div>
               ) : (
                 <div className="text-rose-400">

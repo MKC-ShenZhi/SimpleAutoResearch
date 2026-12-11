@@ -175,6 +175,7 @@ export interface HostProfileSummary {
   remote_root: string;
   python: string;
   read_only_mounts: Record<string, string>;
+  max_pull_file_mb?: number;
 }
 
 export interface HostsResponse {
