@@ -510,25 +510,42 @@ class Workspace:
             limits=limits, attempts=attempts, extensions=config.get('extensions', []))
 
     def listing(self) -> list[dict]:
+        from datetime import datetime
+
         tasks, _ = discover_project_tasks(self.tasks)
         with self.lock:
             live = {name for name, (thread, _) in self.workers.items() if thread.is_alive()}
-        rows = []
+        keyed: list[tuple[float, str, dict]] = []
         for task in tasks:
             name = '.' if task.path == self.tasks else task.path.name
             entry: dict = dict(task=name, topic=task.goal, status=task.status)
             if name in live:
                 entry['worker_live'] = True
+            sort_ts = 0.0
             try:
                 manifest_path = task.path / 'session_manifest.json'
                 if manifest_path.is_file():
-                    custom = str(json.loads(manifest_path.read_text(encoding='utf-8')).get('display_title') or '').strip()
+                    sort_ts = max(sort_ts, manifest_path.stat().st_mtime)
+                    manifest_data = json.loads(manifest_path.read_text(encoding='utf-8'))
+                    custom = str(manifest_data.get('display_title') or '').strip()
                     if custom:
                         entry['display_title'] = custom
+                    for field in ('updated_at', 'created_at'):
+                        raw_ts = manifest_data.get(field)
+                        if isinstance(raw_ts, str) and raw_ts.strip():
+                            try:
+                                parsed = datetime.fromisoformat(raw_ts.replace('Z', '+00:00'))
+                                sort_ts = max(sort_ts, parsed.timestamp())
+                            except ValueError:
+                                pass
+                actions_path = task.path / 'actions.json'
+                if actions_path.is_file():
+                    sort_ts = max(sort_ts, actions_path.stat().st_mtime)
             except Exception:
                 pass
-            rows.append(entry)
-        return rows
+            keyed.append((sort_ts, name, entry))
+        keyed.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [entry for _, _, entry in keyed]
 
     def validate_sources(self, root: Path) -> None:
         config = self.record(root, 'actions.json')['config']
