@@ -164,6 +164,7 @@ def run(project_root: Path, read_roots: list[Path], task_root: Path, *, browser:
         min_size=(960, 640),
         background_color="#111113",
         js_api=bridge,
+        text_select=True,
     )
     bridge.bind(window)
 

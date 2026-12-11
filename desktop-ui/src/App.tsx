@@ -247,6 +247,7 @@ export function App() {
               setViewMode('new');
               setDrawerOpen(false);
             }}
+            onNotify={notify}
             onClose={() => setDrawerOpen(false)}
           />
         )}

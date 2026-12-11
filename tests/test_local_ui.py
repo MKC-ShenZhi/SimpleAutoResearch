@@ -1281,6 +1281,77 @@ class LocalWorkspaceTests(unittest.TestCase):
             self.assertEqual(dispatched[0][2]['resource_allowances'], {'llm_requests': 10, 'total_tokens': 250000})
             self.assertEqual(dispatched[0][2]['authorization_id'], 'auth-ui-1')
 
+    def test_reveal_open_external_and_resolve_file_path(self):
+        from simple_ar.ui import _open_path_in_os
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            tasks = root / 'tasks'
+            tasks.mkdir()
+            task_root = tasks / 'beta'
+            ToolApplication.create(
+                task_root,
+                'Check local OS reveal and external open',
+                model=None,
+                sources={},
+                process_limits={'process_invocations': 1, 'process_wall_seconds': 30},
+            )
+            pdf = task_root / 'workspace' / 'survey.pdf'
+            pdf.write_bytes(b'%PDF-1.4\n%%EOF\n')
+            script = task_root / 'workspace' / 'danger.bat'
+            script.write_text('@echo off\n', encoding='utf-8')
+
+            workspace = Workspace(root, [root], tasks)
+            resolved = workspace.mutate({
+                'op': 'resolve_file_path',
+                'task': 'beta',
+                'mount': 'workspace',
+                'path': 'survey.pdf',
+            })
+            self.assertEqual(Path(resolved['path']), pdf.resolve())
+
+            calls = []
+            with patch('simple_ar.ui._open_path_in_os', side_effect=lambda p, *, reveal: calls.append((p, reveal))):
+                rev = workspace.mutate({
+                    'op': 'reveal_file',
+                    'task': 'beta',
+                    'mount': 'workspace',
+                    'path': 'survey.pdf',
+                })
+                ext = workspace.mutate({
+                    'op': 'open_file_external',
+                    'task': 'beta',
+                    'mount': 'workspace',
+                    'path': 'survey.pdf',
+                })
+                dir_rev = workspace.mutate({
+                    'op': 'reveal_file',
+                    'task': 'beta',
+                    'mount': 'workspace',
+                    'path': '',
+                })
+            self.assertEqual(Path(rev['path']), pdf.resolve())
+            self.assertEqual(Path(ext['path']), pdf.resolve())
+            self.assertEqual(Path(dir_rev['path']), (task_root / 'workspace').resolve())
+            self.assertEqual(calls, [
+                (pdf.resolve(), True),
+                (pdf.resolve(), False),
+                ((task_root / 'workspace').resolve(), True),
+            ])
+
+            # Direct external execution of executable/script files is rejected.
+            with self.assertRaisesRegex(ValueError, '安全保护'):
+                _open_path_in_os(script, reveal=False)
+
+            # Path traversal outside workspace is rejected.
+            with self.assertRaises(ValueError):
+                workspace.mutate({
+                    'op': 'reveal_file',
+                    'task': 'beta',
+                    'mount': 'workspace',
+                    'path': '../actions.json',
+                })
+
 
 if __name__ == '__main__':
     unittest.main()

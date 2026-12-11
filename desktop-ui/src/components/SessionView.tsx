@@ -25,6 +25,7 @@ import type { DeliveryFile, DeliverySnapshot, MetaResponse, TaskSnapshot } from 
 import { summarizeResources } from '../utils/resources';
 import { BudgetRingPopover } from './BudgetRingPopover';
 import { CapabilitiesPopover } from './CapabilitiesPopover';
+import { FileContextMenu, type FileContextMenuState } from './FileContextMenu';
 import { MarkdownView } from './MarkdownView';
 import { RemoteHostPanel } from './RemoteHostPanel';
 import { TimelineFeed } from './TimelineFeed';
@@ -86,6 +87,7 @@ export function SessionView({
   const [showRejectBox, setShowRejectBox] = useState(false);
   const [extraTurns, setExtraTurns] = useState('15');
   const [extraTokens, setExtraTokens] = useState('500000');
+  const [fileCtxMenu, setFileCtxMenu] = useState<FileContextMenuState | null>(null);
 
   const statusBadge = formatStatus(snapshot.manifest.status, snapshot.worker_live);
   const resSummary = summarizeResources(snapshot.resources);
@@ -726,6 +728,15 @@ export function SessionView({
                     <button
                       key={`${f.mount}/${f.path}`}
                       onClick={() => onSelectArtifact(f)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setFileCtxMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          target: { mount: f.mount, path: f.path, name: f.name },
+                        });
+                      }}
+                      title={`${f.path}（左键预览 · 右键打开文件夹/复制路径）`}
                       className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] transition-colors cursor-pointer"
                       style={{
                         backgroundColor: 'var(--bg-app)',
@@ -924,6 +935,16 @@ export function SessionView({
           </div>
         </div>
       </div>
+
+      <FileContextMenu
+        task={snapshot.task}
+        state={fileCtxMenu}
+        onClose={() => setFileCtxMenu(null)}
+        onPreview={(target) =>
+          onSelectArtifact({ group: target.mount, mount: target.mount, path: target.path, name: target.name })
+        }
+        onNotify={onNotify}
+      />
     </div>
   );
 }

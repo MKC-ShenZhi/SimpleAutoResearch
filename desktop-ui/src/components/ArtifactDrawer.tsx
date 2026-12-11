@@ -4,6 +4,7 @@ import {
   ChevronRight,
   CopyPlus,
   Download,
+  ExternalLink,
   FileCode2,
   FileImage,
   FileText,
@@ -21,6 +22,7 @@ import { api } from '../api';
 import type { DeliveryFile, DeliverySnapshot, FileEntry, TaskSnapshot } from '../types';
 import { summarizeResources } from '../utils/resources';
 import { FigureInspectorModal } from './FigureInspectorModal';
+import { FileContextMenu, type FileContextMenuState } from './FileContextMenu';
 import { MarkdownView } from './MarkdownView';
 import { renderMathInHtml } from '../utils/htmlMath';
 
@@ -30,6 +32,7 @@ interface ArtifactDrawerProps {
   selectedFile: DeliveryFile | null;
   onSelectFile: (file: DeliveryFile | null) => void;
   onReuseVersion: (origin: { from_session: string; reuse_version: number; reuse: string[]; label: string }) => void;
+  onNotify?: (msg: string, tone?: 'info' | 'error') => void;
   onClose: () => void;
 }
 
@@ -41,6 +44,7 @@ export function ArtifactDrawer({
   selectedFile,
   onSelectFile,
   onReuseVersion,
+  onNotify,
   onClose,
 }: ArtifactDrawerProps) {
   const [tab, setTab] = useState<TabKey>('deliverables');
@@ -62,9 +66,11 @@ export function ArtifactDrawer({
     [previewKind, previewText]
   );
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [pdfMode, setPdfMode] = useState<'native' | 'raster'>('native');
   const [pdfPage, setPdfPage] = useState(1);
   const [pdfTotal, setPdfTotal] = useState(1);
   const [figureInspectorOpen, setFigureInspectorOpen] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<FileContextMenuState | null>(null);
   const [drawerWidth, setDrawerWidth] = useState<number>(() => {
     const saved = parseInt(localStorage.getItem('sar_drawer_width') || '480', 10);
     return Number.isFinite(saved) && saved >= 320 ? saved : 480;
@@ -131,23 +137,40 @@ export function ArtifactDrawer({
 
     if (ext === 'pdf') {
       setPreviewKind('pdf');
-      api
-        .fetchPdfPage(snapshot.task, selectedFile.mount, selectedFile.path, pdfPage)
-        .then(({ url, totalPages }) => {
-          if (cancelled) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          objectUrl = url;
-          setPreviewUrl(url);
-          setPdfTotal(totalPages);
-        })
-        .catch((err) => {
-          if (!cancelled) setPreviewError(err instanceof Error ? err.message : 'PDF 预览失败');
-        })
-        .finally(() => {
-          if (!cancelled) setPreviewLoading(false);
-        });
+      if (pdfMode === 'native') {
+        api
+          .fetchFileBlob(snapshot.task, selectedFile.mount, selectedFile.path)
+          .then(({ blob }) => {
+            if (cancelled) return;
+            const pdfBlob = blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
+            objectUrl = URL.createObjectURL(pdfBlob);
+            setPreviewUrl(objectUrl);
+          })
+          .catch((err) => {
+            if (!cancelled) setPreviewError(err instanceof Error ? err.message : 'PDF 加载失败');
+          })
+          .finally(() => {
+            if (!cancelled) setPreviewLoading(false);
+          });
+      } else {
+        api
+          .fetchPdfPage(snapshot.task, selectedFile.mount, selectedFile.path, pdfPage)
+          .then(({ url, totalPages }) => {
+            if (cancelled) {
+              URL.revokeObjectURL(url);
+              return;
+            }
+            objectUrl = url;
+            setPreviewUrl(url);
+            setPdfTotal(totalPages);
+          })
+          .catch((err) => {
+            if (!cancelled) setPreviewError(err instanceof Error ? err.message : 'PDF 预览失败');
+          })
+          .finally(() => {
+            if (!cancelled) setPreviewLoading(false);
+          });
+      }
     } else {
       api
         .fetchFileBlob(snapshot.task, selectedFile.mount, selectedFile.path)
@@ -183,7 +206,25 @@ export function ArtifactDrawer({
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [snapshot.task, selectedFile, pdfPage]);
+  }, [snapshot.task, selectedFile, pdfMode, pdfPage]);
+
+  const handleRevealFile = async (targetMount: string, targetPath: string) => {
+    try {
+      const res = await api.revealFile(snapshot.task, targetMount, targetPath);
+      onNotify?.(res.message || '已在系统文件夹中显示');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : '打开文件夹失败', 'error');
+    }
+  };
+
+  const handleOpenExternal = async (targetMount: string, targetPath: string) => {
+    try {
+      const res = await api.openFileExternal(snapshot.task, targetMount, targetPath);
+      onNotify?.(res.message || '已使用系统默认应用打开');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : '默认应用打开失败', 'error');
+    }
+  };
 
   const handleDownload = async () => {
     if (!selectedFile) return;
@@ -285,16 +326,43 @@ export function ArtifactDrawer({
               <ChevronLeft className="h-3.5 w-3.5" />
               <span>返回列表</span>
             </button>
-            <span className="truncate text-[12.5px] font-medium font-mono" title={selectedFile.path}>
+            <span
+              className="truncate text-[12.5px] font-medium font-mono cursor-context-menu"
+              title={`${selectedFile.path}（右键更多操作）`}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setCtxMenu({
+                  x: e.clientX,
+                  y: e.clientY,
+                  target: { mount: selectedFile.mount, path: selectedFile.path, name: selectedFile.name },
+                });
+              }}
+            >
               {selectedFile.name}
             </span>
-            <button
-              onClick={handleDownload}
-              title="下载文件"
-              className="rounded p-1 opacity-75 hover:opacity-100 cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                onClick={() => void handleRevealFile(selectedFile.mount, selectedFile.path)}
+                title="在文件夹中显示"
+                className="rounded p-1 opacity-75 hover:opacity-100 cursor-pointer"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => void handleOpenExternal(selectedFile.mount, selectedFile.path)}
+                title="用系统默认应用打开"
+                className="rounded p-1 opacity-75 hover:opacity-100 cursor-pointer"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={handleDownload}
+                title="下载文件"
+                className="rounded p-1 opacity-75 hover:opacity-100 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 overflow-auto p-4" style={{ backgroundColor: 'var(--bg-app)' }}>
@@ -377,29 +445,82 @@ export function ArtifactDrawer({
                 )}
               </div>
             ) : previewKind === 'pdf' && previewUrl ? (
-              <div className="flex flex-col items-center gap-3">
-                <div className="flex items-center gap-3 text-[12.5px]">
-                  <button
-                    disabled={pdfPage <= 1}
-                    onClick={() => setPdfPage((p) => Math.max(1, p - 1))}
-                    className="rounded-lg border px-2 py-1 disabled:opacity-40 cursor-pointer"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="font-mono">
-                    第 {pdfPage} / {pdfTotal} 页
-                  </span>
-                  <button
-                    disabled={pdfPage >= pdfTotal}
-                    onClick={() => setPdfPage((p) => Math.min(pdfTotal, p + 1))}
-                    className="rounded-lg border px-2 py-1 disabled:opacity-40 cursor-pointer"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
+              <div className="flex h-full min-h-[72vh] flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                  <div className="flex items-center rounded-lg border p-0.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <button
+                      type="button"
+                      onClick={() => setPdfMode('native')}
+                      className={`rounded-md px-2 py-0.5 cursor-pointer ${
+                        pdfMode === 'native' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      原生阅读器
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPdfMode('raster')}
+                      className={`rounded-md px-2 py-0.5 cursor-pointer ${
+                        pdfMode === 'raster' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      分页图片
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenExternal(selectedFile.mount, selectedFile.path)}
+                      className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] opacity-85 hover:opacity-100 cursor-pointer"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>系统应用打开</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRevealFile(selectedFile.mount, selectedFile.path)}
+                      className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] opacity-85 hover:opacity-100 cursor-pointer"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <FolderOpen className="h-3 w-3" />
+                      <span>打开文件夹</span>
+                    </button>
+                  </div>
                 </div>
-                <img src={previewUrl} alt={`Page ${pdfPage}`} className="w-full rounded-lg border shadow-sm" style={{ borderColor: 'var(--border-subtle)' }} />
+                {pdfMode === 'native' ? (
+                  <iframe
+                    title={selectedFile.name}
+                    src={previewUrl}
+                    className="min-h-[70vh] w-full flex-1 rounded-xl border bg-zinc-900"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  />
+                ) : (
+                  <div className="flex flex-col items-center gap-3">
+                    <div className="flex items-center gap-3 text-[12.5px]">
+                      <button
+                        disabled={pdfPage <= 1}
+                        onClick={() => setPdfPage((p) => Math.max(1, p - 1))}
+                        className="rounded-lg border px-2 py-1 disabled:opacity-40 cursor-pointer"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="font-mono">
+                        第 {pdfPage} / {pdfTotal} 页
+                      </span>
+                      <button
+                        disabled={pdfPage >= pdfTotal}
+                        onClick={() => setPdfPage((p) => Math.min(pdfTotal, p + 1))}
+                        className="rounded-lg border px-2 py-1 disabled:opacity-40 cursor-pointer"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <img src={previewUrl} alt={`Page ${pdfPage}`} className="w-full rounded-lg border shadow-sm" style={{ borderColor: 'var(--border-subtle)' }} />
+                  </div>
+                )}
               </div>
             ) : (
               <div className="py-10 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
@@ -427,9 +548,19 @@ export function ArtifactDrawer({
                     <button
                       key={`${file.mount}/${file.path}`}
                       onClick={() => {
+                        setPdfMode('native');
                         setPdfPage(1);
                         onSelectFile(file);
                       }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setCtxMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          target: { mount: file.mount, path: file.path, name: file.name },
+                        });
+                      }}
+                      title={`${file.path}（左键预览 · 右键打开文件夹/复制路径）`}
                       className="flex w-full items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer"
                       style={{
                         backgroundColor: 'var(--bg-surface)',
@@ -502,23 +633,35 @@ export function ArtifactDrawer({
         </div>
       ) : tab === 'files' ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex items-center gap-1.5 overflow-x-auto border-b px-3 py-2" style={{ borderColor: 'var(--border-subtle)' }}>
-            {mounts.map((m) => (
-              <button
-                key={m}
-                onClick={() => {
-                  setMount(m);
-                  setCurrentDir('');
-                }}
-                className="shrink-0 rounded-md px-2 py-1 text-[11.5px] font-mono cursor-pointer"
-                style={{
-                  backgroundColor: mount === m ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                  color: mount === m ? 'var(--accent)' : 'var(--text-secondary)',
-                }}
-              >
-                {m}
-              </button>
-            ))}
+          <div className="flex items-center justify-between gap-1.5 border-b px-3 py-2" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
+              {mounts.map((m) => (
+                <button
+                  key={m}
+                  onClick={() => {
+                    setMount(m);
+                    setCurrentDir('');
+                  }}
+                  className="shrink-0 rounded-md px-2 py-1 text-[11.5px] font-mono cursor-pointer"
+                  style={{
+                    backgroundColor: mount === m ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                    color: mount === m ? 'var(--accent)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRevealFile(mount, currentDir)}
+              title="在系统文件夹中打开当前目录"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11.5px] opacity-75 hover:opacity-100 cursor-pointer"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>打开目录</span>
+            </button>
           </div>
 
           {currentDir && (
@@ -553,11 +696,26 @@ export function ArtifactDrawer({
                     if (entry.directory) {
                       setCurrentDir(entry.path);
                     } else {
+                      setPdfMode('native');
                       setPdfPage(1);
                       onSelectFile({ group: mount, mount, path: entry.path, name: entry.name });
                     }
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:opacity-100 cursor-pointer"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setCtxMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      target: {
+                        mount,
+                        path: entry.path,
+                        name: entry.name,
+                        directory: entry.directory,
+                      },
+                    });
+                  }}
+                  title={`${entry.path}（右键打开文件夹/复制路径）`}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-zinc-500/10 cursor-pointer"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   {entry.directory ? (
@@ -631,6 +789,18 @@ export function ArtifactDrawer({
           </div>
         </div>
       )}
+
+      <FileContextMenu
+        task={snapshot.task}
+        state={ctxMenu}
+        onClose={() => setCtxMenu(null)}
+        onPreview={(target) => {
+          setPdfMode('native');
+          setPdfPage(1);
+          onSelectFile({ group: target.mount, mount: target.mount, path: target.path, name: target.name });
+        }}
+        onNotify={onNotify}
+      />
     </aside>
   );
 }

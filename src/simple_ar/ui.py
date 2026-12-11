@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import subprocess
 import sys
 import threading
 import time
@@ -38,6 +39,35 @@ from simple_ar.tools.workspace import (RetainedDelivery, current_delivery_turn, 
 
 def native_arguments() -> NativeTaskInputs:
     return NativeTaskInputs()
+
+
+_BLOCKED_EXTERNAL_OPEN_SUFFIXES = frozenset({
+    '.exe', '.bat', '.cmd', '.com', '.msi', '.ps1', '.vbs', '.vbe', '.js', '.jse',
+    '.wsf', '.wsh', '.scr', '.pif', '.reg', '.sh', '.bash', '.zsh', '.app',
+})
+
+
+def _open_path_in_os(target: Path, *, reveal: bool) -> None:
+    """Reveal a validated workspace path in the OS file manager or open it with the default app."""
+    resolved = target.resolve()
+    if not resolved.exists():
+        raise ValueError('目标文件或目录不存在')
+    if not reveal and resolved.is_file() and resolved.suffix.lower() in _BLOCKED_EXTERNAL_OPEN_SUFFIXES:
+        raise ValueError(f'出于安全保护，不支持直接执行 {resolved.suffix} 文件；请使用“在文件夹中显示”。')
+    if os.name == 'nt':
+        if reveal:
+            if resolved.is_dir():
+                subprocess.Popen(['explorer', str(resolved)])
+            else:
+                subprocess.Popen(['explorer', f'/select,{resolved}'])
+        else:
+            os.startfile(str(resolved))  # type: ignore[attr-defined]
+    elif sys.platform == 'darwin':
+        cmd = ['open', '-R', str(resolved)] if reveal else ['open', str(resolved)]
+        subprocess.Popen(cmd)
+    else:
+        open_target = resolved.parent if (reveal and resolved.is_file()) else resolved
+        subprocess.Popen(['xdg-open', str(open_target)])
 
 
 def bounded(path: Path, root: Path) -> Path:
@@ -904,6 +934,19 @@ class Workspace:
                         self.dispatch(name, root, {'submission_id': data['submission_id']})
                         result['message'] = '反馈已提交并继续执行'
             return result
+        if op in {'reveal_file', 'open_file_external', 'resolve_file_path'}:
+            mount = str(data.get('mount') or 'workspace').strip()
+            relative = str(data.get('path') or '').strip()
+            target = self.file(name, mount, relative)
+            if op == 'resolve_file_path':
+                return {'task': name, 'path': str(target.resolve())}
+            reveal = op == 'reveal_file'
+            _open_path_in_os(target, reveal=reveal)
+            return {
+                'task': name,
+                'path': str(target.resolve()),
+                'message': '已在系统文件夹中显示' if reveal else '已使用系统默认应用打开',
+            }
         if op == 'stop':
             with self.lock:
                 worker = self.workers.get(name)
@@ -1100,7 +1143,10 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
                 self.send_header('X-Content-Type-Options', 'nosniff')
                 self.send_header('Referrer-Policy', 'no-referrer')
                 style_src = "style-src 'self' 'unsafe-inline'" if allow_inline_style else "style-src 'self'"
-                self.send_header('Content-Security-Policy', f"default-src 'self'; img-src 'self' blob: data:; script-src 'self'; {style_src}; object-src 'none'; frame-ancestors 'none'")
+                self.send_header(
+                    'Content-Security-Policy',
+                    f"default-src 'self'; img-src 'self' blob: data:; frame-src 'self' blob:; object-src 'self' blob:; script-src 'self'; {style_src}; frame-ancestors 'none'",
+                )
                 for name, value in (headers or {}).items():
                     self.send_header(name, value)
                 self.end_headers()
@@ -1220,7 +1266,7 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
             except PermissionError:
                 self.send(403, {'error': 'Local host/origin/session protection rejected request'})
             except ValueError as exc:
-                if op in {'save_model_profile', 'delete_model_profile', 'save_model_routes', 'set_models_config_path', 'save_host', 'delete_host', 'rename_task', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task', 'revise_figure'} and str(exc):
+                if op in {'save_model_profile', 'delete_model_profile', 'save_model_routes', 'set_models_config_path', 'save_host', 'delete_host', 'rename_task', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task', 'revise_figure', 'reveal_file', 'open_file_external', 'resolve_file_path'} and str(exc):
                     self.send(400, {'error': public_text(str(exc))})
                 else:
                     self.send(400, {'error': 'Action rejected; check confirmation, caps, current proposal and original task records'})

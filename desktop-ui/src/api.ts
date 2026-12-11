@@ -117,12 +117,36 @@ export const api = {
     const url = `/api/pdf-page?task=${encodeURIComponent(task)}&mount=${encodeURIComponent(mount)}&path=${encodeURIComponent(path)}&page=${page}`;
     const res = await fetch(url, { headers: authHeaders() });
     if (!res.ok) {
-      throw new Error('无法渲染 PDF 页面（请检查 Poppler 环境）');
+      throw new Error('分页图片渲染不可用（缺少 Poppler）；请切换回原生阅读器或用系统默认应用打开');
     }
     const totalPages = parseInt(res.headers.get('X-PDF-Pages') || '1', 10) || 1;
     const blob = await res.blob();
     return { url: URL.createObjectURL(blob), totalPages };
   },
+
+  revealFile: (task: string, mount: string, path: string) =>
+    apiPost<{ task: string; path: string; message: string }>({
+      op: 'reveal_file',
+      task,
+      mount,
+      path,
+    }),
+
+  openFileExternal: (task: string, mount: string, path: string) =>
+    apiPost<{ task: string; path: string; message: string }>({
+      op: 'open_file_external',
+      task,
+      mount,
+      path,
+    }),
+
+  resolveFilePath: (task: string, mount: string, path: string) =>
+    apiPost<{ task: string; path: string }>({
+      op: 'resolve_file_path',
+      task,
+      mount,
+      path,
+    }),
 
   previewCreate: (payload: Record<string, unknown>) =>
     apiPost<CreationPreview>({ op: 'preview_create', ...payload }),
