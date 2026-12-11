@@ -42,6 +42,7 @@ export interface TaskListItem {
   display_title?: string;
   status: string;
   worker_live?: boolean;
+  updated_at?: number;
 }
 
 export interface ActivityItem {

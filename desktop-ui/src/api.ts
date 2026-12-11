@@ -62,7 +62,7 @@ async function apiPost<T>(payload: Record<string, unknown>): Promise<T> {
 
 export const api = {
   getMeta: () => apiGet<MetaResponse>('/api/meta'),
-  getTasks: () => apiGet<TaskListItem[]>('/api/tasks'),
+  getTasks: () => apiGet<TaskListItem[]>('/api/tasks?meta=1'),
   getTask: (task: string) => apiGet<TaskSnapshot>(`/api/task?task=${encodeURIComponent(task)}`),
   getDelivery: (task: string) => apiGet<DeliverySnapshot>(`/api/delivery?task=${encodeURIComponent(task)}`),
   getFigures: (task: string) => apiGet<FigureBundle[]>(`/api/figures?task=${encodeURIComponent(task)}`),

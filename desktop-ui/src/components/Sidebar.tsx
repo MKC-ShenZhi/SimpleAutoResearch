@@ -32,6 +32,17 @@ interface SidebarProps {
   onCollapse: () => void;
 }
 
+function formatRelativeTime(epochSec?: number): string {
+  if (!epochSec || !Number.isFinite(epochSec)) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - Math.floor(epochSec));
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)}d`;
+  if (diff < 86400 * 365) return `${Math.floor(diff / (86400 * 30))}mo`;
+  return `${Math.floor(diff / (86400 * 365))}y`;
+}
+
 function statusMeta(status: string, workerLive?: boolean): { color: string; label: string; pulse?: boolean } {
   if (workerLive) {
     return { color: 'bg-blue-500', label: '运行中', pulse: true };
@@ -243,12 +254,23 @@ export function Sidebar({
                           </button>
                         </div>
                       ) : (
-                        <div
-                          className="truncate text-[13px] font-medium leading-snug"
-                          title={item.topic || item.task}
-                          style={{ color: selected ? 'var(--text-primary)' : 'var(--text-secondary)' }}
-                        >
-                          {shortTitle(item)}
+                        <div className="flex items-center justify-between gap-2">
+                          <div
+                            className="truncate text-[13px] font-medium leading-snug"
+                            title={item.topic || item.task}
+                            style={{ color: selected ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+                          >
+                            {shortTitle(item)}
+                          </div>
+                          {item.updated_at ? (
+                            <span
+                              className="shrink-0 font-mono text-[11px] opacity-65 transition-opacity group-hover:opacity-0"
+                              style={{ color: 'var(--text-muted)' }}
+                              title={new Date(item.updated_at * 1000).toLocaleString()}
+                            >
+                              {formatRelativeTime(item.updated_at)}
+                            </span>
+                          ) : null}
                         </div>
                       )}
                       <div className="mt-0.5 flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>

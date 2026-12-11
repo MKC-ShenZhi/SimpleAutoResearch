@@ -509,7 +509,7 @@ class Workspace:
             independent_review_required=config.get('independent_review_required', False),
             limits=limits, attempts=attempts, extensions=config.get('extensions', []))
 
-    def listing(self) -> list[dict]:
+    def listing(self, *, include_timestamps: bool = False) -> list[dict]:
         from datetime import datetime
 
         tasks, _ = discover_project_tasks(self.tasks)
@@ -543,6 +543,8 @@ class Workspace:
                     sort_ts = max(sort_ts, actions_path.stat().st_mtime)
             except Exception:
                 pass
+            if include_timestamps and sort_ts > 0:
+                entry['updated_at'] = int(sort_ts)
             keyed.append((sort_ts, name, entry))
         keyed.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [entry for _, _, entry in keyed]
@@ -1137,7 +1139,7 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
                 elif url.path == '/api/hosts/telemetry':
                     self.send(200, workspace.host_telemetry(q['host']))
                 elif url.path == '/api/tasks':
-                    self.send(200, workspace.listing())
+                    self.send(200, workspace.listing(include_timestamps=q.get('meta') == '1'))
                 elif url.path == '/api/task':
                     self.send(200, workspace.snapshot(q['task']))
                 elif url.path == '/api/delivery':
