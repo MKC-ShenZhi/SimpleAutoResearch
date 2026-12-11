@@ -651,12 +651,30 @@ class LLMClient:
         if _finish_reason_from_response(response) in {'length','incomplete','failed','cancelled'}:
             raise LLMResponseError('Native tool response was incomplete; no calls were executed',
                                    correction_allowed=False, finish_reason=_finish_reason_from_response(response))
+        from simple_ar.core.payload_sanitize import normalize_tool_call_arguments
+
+        def _clean_calls(raw_calls: Any) -> Any:
+            if not isinstance(raw_calls, list):
+                return raw_calls
+            cleaned = []
+            for item in raw_calls:
+                if isinstance(item, dict) and isinstance(item.get('function'), dict):
+                    fn = item['function']
+                    args = fn.get('arguments')
+                    norm = normalize_tool_call_arguments(args)
+                    if norm is not args:
+                        item = {**item, 'function': {**fn, 'arguments': norm}}
+                cleaned.append(item)
+            return cleaned
+
         choices = _get_value(response,'choices')
         if isinstance(choices,list) and choices:
             message = _get_value(choices[0],'message')
             dump = getattr(message,'model_dump',None)
             message = dump(exclude_none=True) if callable(dump) else message
             if isinstance(message,dict) and (message.get('content') or message.get('tool_calls')):
+                if 'tool_calls' in message:
+                    message = {**message, 'tool_calls': _clean_calls(message['tool_calls'])}
                 return {**message,'role':'assistant'}
         items = _get_value(response,'output') or []
         items = [item.model_dump(exclude_none=True) if callable(getattr(item,'model_dump',None))
@@ -664,7 +682,7 @@ class LLMClient:
         if any(not isinstance(item,dict) for item in items):
             raise LLMResponseError('Native Responses output items are malformed',correction_allowed=False)
         calls = [{'id':item['call_id'],'type':'function','function':{
-            'name':item['name'],'arguments':item['arguments']}}
+            'name':item['name'],'arguments':normalize_tool_call_arguments(item['arguments'])}}
             for item in items if item.get('type')=='function_call']
         content = _content_from_response(response).strip()
         if not (calls or content):

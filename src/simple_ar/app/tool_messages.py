@@ -30,6 +30,7 @@ from simple_ar.app.tool_contracts import (
     _WORKING_CONTEXT_PROTOCOLS,
 )
 from simple_ar.core.budget import budget_pacing_notice
+from simple_ar.core.payload_sanitize import parse_tool_json_object
 from simple_ar.core.working_context import RECEIPT_SUPPLY_POLICIES, history_view, input_capacity
 from simple_ar.integrations.llm import (
     LLMClient,
@@ -213,7 +214,7 @@ class _ToolMessagesMixin:
         pay every professional call, and only real terminal output can deliver.
         """
         try:
-            arguments = json.loads(call['function']['arguments'])
+            arguments = parse_tool_json_object(call['function']['arguments'])
         except (ValueError, TypeError):
             return False
         owner = self.gateway.domain_owner(call['function']['name'])
@@ -251,7 +252,7 @@ class _ToolMessagesMixin:
                 if (self.operations.selection.policy == 'outcomes.v1'
                         and self.operations.selection.decode(raw, 'outcomes.v1').decision == 'work'):
                     error = self.operations.service_error(self.gateway.registry.get(call['function']['name']),
-                        json.loads(call['function']['arguments']), selected_work=True)
+                        parse_tool_json_object(call['function']['arguments']), selected_work=True)
                     if error:
                         raise ValueError(error)
             except (ValueError, KeyError, TypeError, OSError) as exc:
@@ -289,7 +290,7 @@ class _ToolMessagesMixin:
                 error = f'Implementation work accepts an outcome and roots, not an expert input recipe. No operation executed: {exc}'
         if not error and self.operations is not None:
             try:
-                arguments = json.loads(call['function']['arguments'])
+                arguments = parse_tool_json_object(call['function']['arguments'])
                 if isinstance(arguments, dict):
                     error = self.operations.service_error(self.gateway.registry.get(name), arguments)
             except (ValueError, TypeError):
@@ -377,7 +378,7 @@ class _ToolMessagesMixin:
             for item in turn['tools']:
                 call, result = calls[item['id']], observations[item['id']]
                 try:
-                    arguments = json.loads(call['function']['arguments'])
+                    arguments = parse_tool_json_object(call['function']['arguments'])
                 except (ValueError, TypeError):
                     arguments = {}
                 if not isinstance(arguments, dict):
@@ -1202,7 +1203,7 @@ class _ToolMessagesMixin:
                     result.get('status'), error, result.get('artifacts', []), presented.get('outcome')])
                 if call['function']['name'] == 'write_file':
                     try:
-                        arguments = json.loads(call['function']['arguments'])
+                        arguments = parse_tool_json_object(call['function']['arguments'])
                     except (ValueError, TypeError):
                         arguments = {}
                     text = arguments.get('content') if isinstance(arguments, dict) else None

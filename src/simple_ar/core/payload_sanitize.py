@@ -135,3 +135,21 @@ def parse_tool_json_object(raw: Any) -> Any:
             if isinstance(candidate, dict):
                 return candidate
         raise
+
+
+def normalize_tool_call_arguments(raw: Any) -> Any:
+    """Normalize trailing Extra-data tool-call JSON strings once at the LLM ingestion boundary."""
+    if not isinstance(raw, str):
+        return raw
+    try:
+        json.loads(raw)
+        return raw
+    except json.JSONDecodeError as decode_exc:
+        if decode_exc.msg == "Extra data":
+            try:
+                candidate, _ = json.JSONDecoder().raw_decode(raw.lstrip())
+                if isinstance(candidate, dict):
+                    return json.dumps(candidate, ensure_ascii=False)
+            except json.JSONDecodeError:
+                return raw
+        return raw

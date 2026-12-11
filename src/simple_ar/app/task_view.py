@@ -15,6 +15,7 @@ from typing import Callable
 from types import SimpleNamespace
 
 from simple_ar.core.budget import BudgetLedger
+from simple_ar.core.payload_sanitize import parse_tool_json_object
 from simple_ar.core.feedback import FeedbackSubmissions
 from simple_ar.tools.implementation import ImplementationToolGateway
 from simple_ar.tools.sources import SourceToolGateway
@@ -40,7 +41,7 @@ def saved_work_connection(binding: dict, purpose: str) -> dict:
 def history_observation(call: dict, result: dict, record: str, *, navigation: bool = False) -> dict:
     """One receipt-derived index for both current context and history pages."""
     try:
-        arguments = json.loads(call['function']['arguments'])
+        arguments = parse_tool_json_object(call['function']['arguments'])
     except (ValueError, TypeError):
         arguments = {}
     if not isinstance(arguments, dict):
@@ -124,7 +125,7 @@ def _execution_projection(root: Path, manifest: dict, state: dict, ledger: Budge
     projection = workspace.execution_approval(call, pending=state['pending'], owner=owner)
     binding = projection['binding']
     timeout = (binding['plan']['timeout_sec'] if owner is not None else
-               validate_workspace_arguments('run_process', json.loads(call['function']['arguments'])).timeout_sec)
+               validate_workspace_arguments('run_process', parse_tool_json_object(call['function']['arguments'])).timeout_sec)
     return {'token': projection['token'], 'execution': {
         'argv': binding['argv'], 'cwd': binding['cwd'], 'timeout_sec': timeout}}
 

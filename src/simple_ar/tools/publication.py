@@ -191,7 +191,12 @@ def export_input_binding(source: Path, request: ExportRequest, *, output_root: P
     if image_binding_version == 2:
         if workspace is None:
             raise ValueError('Referenced publication images require workspace authority')
-        targets = report_image_targets(source.read_text(encoding='utf-8'))
+        if source.suffix.lower() == '.tex':
+            from simple_ar.report.html_export import latex_image_targets
+
+            targets = latex_image_targets(source.read_text(encoding='utf-8'), root)
+        else:
+            targets = report_image_targets(source.read_text(encoding='utf-8'))
         manifest_path = root / 'figures/figures_manifest.json'
         variants = {}
         if manifest_path.is_file():

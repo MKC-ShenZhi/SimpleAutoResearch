@@ -450,10 +450,58 @@ def _parse_bibtex_entries(bib_path: Path) -> dict[str, str]:
     return entries
 
 
+def _resolve_latex_graphic_target(target: str, source_dir: Path) -> str:
+    """Resolve a LaTeX \\includegraphics path to a web-embeddable image when a sibling raster exists."""
+    cleaned = target.strip()
+    p = source_dir / cleaned
+    if p.suffix.lower() == ".pdf" or not p.suffix:
+        for ext in (".png", ".jpg", ".jpeg", ".svg", ".webp"):
+            alt = p.with_suffix(ext)
+            if alt.is_file():
+                return alt.relative_to(source_dir).as_posix()
+    return cleaned
+
+
+def _expand_latex_inputs(tex_text: str, source_dir: Path, *, depth: int = 0) -> str:
+    """Safely expand workspace-local \\input{file} directives (bounded depth, no traversal)."""
+    if depth >= 2:
+        return tex_text
+    base = source_dir.resolve()
+
+    def _repl(match: re.Match[str]) -> str:
+        raw_ref = match.group(1).strip()
+        if not raw_ref or ".." in Path(raw_ref).parts:
+            return ""
+        cand = base / (raw_ref if raw_ref.endswith(".tex") else f"{raw_ref}.tex")
+        try:
+            resolved = cand.resolve(strict=True)
+        except OSError:
+            return ""
+        if not resolved.is_relative_to(base) or not resolved.is_file():
+            return ""
+        return _expand_latex_inputs(resolved.read_text(encoding="utf-8", errors="replace"), base, depth=depth + 1)
+
+    return re.sub(r"\\input\{([^}]+)\}", _repl, tex_text)
+
+
+def latex_image_targets(tex_text: str, source_dir: Path) -> list[str]:
+    """Extract unique resolved image targets referenced by \\includegraphics in LaTeX."""
+    expanded = _expand_latex_inputs(tex_text, source_dir)
+    lines = [re.sub(r"(?<!\\)%.*$", "", ln) for ln in expanded.splitlines()]
+    clean = "\n".join(lines)
+    targets: list[str] = []
+    for match in re.finditer(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", clean):
+        resolved = _resolve_latex_graphic_target(match.group(1), source_dir)
+        if resolved and resolved not in targets:
+            targets.append(resolved)
+    return targets
+
+
 def _latex_to_markdown_for_html(tex_text: str, *, source_dir: Path) -> tuple[str, str | None]:
     """Convert a LaTeX manuscript (`.tex` + optional `references.bib`) to Markdown for HTML export."""
+    expanded = _expand_latex_inputs(tex_text, source_dir)
     # Strip % comments (not escaped \%)
-    lines = [re.sub(r"(?<!\\)%.*$", "", ln) for ln in tex_text.splitlines()]
+    lines = [re.sub(r"(?<!\\)%.*$", "", ln) for ln in expanded.splitlines()]
     clean = "\n".join(lines)
 
     title_match = re.search(r"\\title(?:\[[^\]]*\])?\{((?:[^{}]|\{[^{}]*\})*)\}", clean)
@@ -493,7 +541,7 @@ def _latex_to_markdown_for_html(tex_text: str, *, source_dir: Path) -> tuple[str
         return "\n\n" + "\n".join(md_rows) + "\n\n" if md_rows else ""
 
     body = re.sub(
-        r"\\begin\{tabular\*?\}(?:\{[^}]*\}){1,2}(.*?)\\end\{tabular\*?\}",
+        r"\\begin\{tabular[*x]?\}(?:\{[^}]*\}){1,2}(.*?)\\end\{tabular[*x]?\}",
         _tabular_repl,
         body,
         flags=re.DOTALL,
@@ -501,14 +549,7 @@ def _latex_to_markdown_for_html(tex_text: str, *, source_dir: Path) -> tuple[str
 
     # Convert \includegraphics to Markdown image (preferring adjacent .png if .pdf is referenced)
     def _img_repl(match: re.Match[str]) -> str:
-        target = match.group(1).strip()
-        p = source_dir / target
-        if p.suffix.lower() == ".pdf" or not p.suffix:
-            for ext in (".png", ".jpg", ".jpeg", ".svg", ".webp"):
-                alt = p.with_suffix(ext)
-                if alt.is_file():
-                    target = alt.relative_to(source_dir).as_posix()
-                    break
+        target = _resolve_latex_graphic_target(match.group(1), source_dir)
         return f"\n\n![Figure]({target})\n\n"
 
     body = re.sub(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", _img_repl, body)

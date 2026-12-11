@@ -165,6 +165,21 @@ class TestM7BC(unittest.TestCase):
             self.assertIn("Alice Smith", html_text)
             self.assertIn("<table>", html_text)
 
+    def test_normalize_tool_call_arguments_and_latex_image_targets(self) -> None:
+        from simple_ar.core.payload_sanitize import normalize_tool_call_arguments
+        from simple_ar.report.html_export import latex_image_targets
+
+        self.assertEqual(normalize_tool_call_arguments('{"a": 1}}'), '{"a": 1}')
+        self.assertEqual(normalize_tool_call_arguments('{"a": 1}'), '{"a": 1}')
+        self.assertEqual(normalize_tool_call_arguments('{"broken'), '{"broken')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "fig.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            (src / "sec.tex").write_text("\\includegraphics[width=0.9\\linewidth]{fig.pdf}\n", encoding="utf-8")
+            targets = latex_image_targets("\\input{sec}\n", src)
+            self.assertEqual(targets, ["fig.png"])
+
 
 if __name__ == "__main__":
     unittest.main()

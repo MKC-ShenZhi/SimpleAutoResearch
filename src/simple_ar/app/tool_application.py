@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from simple_ar.core.budget import BudgetError, BudgetLedger, completed_llm_usage_is_accounted
+from simple_ar.core.payload_sanitize import parse_tool_json_object
 from simple_ar.app.task_view import history_observation, saved_work_connection
 from simple_ar.core.working_context import history_view, input_capacity, RECEIPT_SUPPLY_POLICIES, TURN_SUPPLY_POLICY
 from simple_ar.core.capabilities import ArtifactRef, ArtifactStore, AttemptManifest, CapabilityContext, CapabilityRegistry, CapabilityResult
@@ -319,7 +320,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                                current_request: bool = True, request_count: int = 1, contract_current: bool = True,
                                review_record: str | None = None) -> dict:
         try:
-            arguments = json.loads(call['function']['arguments'])
+            arguments = parse_tool_json_object(call['function']['arguments'])
         except (ValueError, TypeError):
             arguments = {}
         return {**payload, 'record':record, 'arguments':arguments,
@@ -883,7 +884,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                 if 'returncode' not in (result.get('data') or {}):
                     continue
                 observation = {'record': 'records/' + item['result'].removeprefix('attempts/'),
-                    'arguments': json.loads(call['function']['arguments']), 'result': result}
+                    'arguments': parse_tool_json_object(call['function']['arguments']), 'result': result}
                 if all_records:
                     history.append(observation)
                     continue
@@ -2120,13 +2121,13 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                     if not store.exists('professional_receipt.json'):
                         raise ValueError('Professional work receipt is missing; no replay')
                     function = pending['call']['function']
-                    retained = self.operations.work.call(function['name'], json.loads(function['arguments']), identity=identity)
+                    retained = self.operations.work.call(function['name'], parse_tool_json_object(function['arguments']), identity=identity)
                     if retained.model_dump(mode='json') != store.read_json('native_result.json'):
                         raise ValueError('Professional work differs from its retained candidate or request; no replay')
                 elif not confirmed and (owner := self.gateway.session_owner(
                         pending.get('call', {}).get('function', {}).get('name', ''))) is not None:
                     observed = owner.execute_tool(pending['call']['function']['name'], CapabilityContext(store, existing),
-                        json.loads(pending['call']['function']['arguments']),
+                        parse_tool_json_object(pending['call']['function']['arguments']),
                         approval=pending.get('execution_approval') or pending.get('implementation_approval'))
                     if store.read_json('native_result.json') != self._bind_delivery(
                             pending['call'], observed.model_dump(mode='json'), store):
@@ -2450,7 +2451,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                 and (scoped or not self._offered_tool_error(call) and not self._terminal_error(call))):
             try:
                 work_blocked = (self.operations is not None and self.operations.work is not None
-                    and self.operations.work.protect_prior(name, json.loads(call['function']['arguments'])))
+                    and self.operations.work.protect_prior(name, parse_tool_json_object(call['function']['arguments'])))
                 offered = None if work_blocked else self.execution_approval(call)
                 token = offered['token'] if offered is not None else None
             except (ValueError, TypeError, KeyError, OSError):
@@ -2463,7 +2464,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                 binding = {key: value for key, value in offered['binding'].items() if key != 'call'}
                 if name == 'export_report' or (binding.get('artifacts') or {}).get('inputs'):
                     grant = self.workspace.approval_digest({
-                        'name': name, 'arguments': json.loads(call['function']['arguments']), 'binding': binding})
+                        'name': name, 'arguments': parse_tool_json_object(call['function']['arguments']), 'binding': binding})
             owner = self.gateway.domain_owner(name)
             scope_check = getattr(owner, 'within_task_scope', None)
             task_scope = bool(token is not None and scope_check is not None
