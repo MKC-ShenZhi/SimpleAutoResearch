@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -22,6 +22,7 @@ import type { DeliveryFile, DeliverySnapshot, FileEntry, TaskSnapshot } from '..
 import { summarizeResources } from '../utils/resources';
 import { FigureInspectorModal } from './FigureInspectorModal';
 import { MarkdownView } from './MarkdownView';
+import { renderMathInHtml } from '../utils/htmlMath';
 
 interface ArtifactDrawerProps {
   snapshot: TaskSnapshot;
@@ -56,6 +57,10 @@ export function ArtifactDrawer({
   const [previewKind, setPreviewKind] = useState<'markdown' | 'html' | 'text' | 'image' | 'pdf' | 'binary' | null>(null);
   const [htmlViewMode, setHtmlViewMode] = useState<'render' | 'source'>('render');
   const [previewText, setPreviewText] = useState('');
+  const renderedHtmlPreview = useMemo(
+    () => (previewKind === 'html' ? renderMathInHtml(previewText) : ''),
+    [previewKind, previewText]
+  );
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [pdfPage, setPdfPage] = useState(1);
   const [pdfTotal, setPdfTotal] = useState(1);
@@ -330,7 +335,7 @@ export function ArtifactDrawer({
                 {htmlViewMode === 'render' ? (
                   <iframe
                     title={selectedFile.name}
-                    srcDoc={previewText}
+                    srcDoc={renderedHtmlPreview}
                     sandbox="allow-scripts"
                     className="min-h-[68vh] w-full flex-1 rounded-xl border bg-white"
                     style={{ borderColor: 'var(--border-subtle)' }}
