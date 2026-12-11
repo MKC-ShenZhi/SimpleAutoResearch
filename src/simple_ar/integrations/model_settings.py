@@ -120,7 +120,7 @@ def delete_profile(path: Path, original: bytes, *, name: str) -> None:
         write_atomically(path, updated)
 
 
-_EDITABLE_ROUTES = ("text", "vision", "review", "writing", "code")
+_EDITABLE_ROUTES = ("text", "vision", "review", "writing", "code", "image")
 
 
 def save_routes(path: Path, original: bytes, *, routes: dict[str, str | None]) -> None:

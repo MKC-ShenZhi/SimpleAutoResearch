@@ -80,6 +80,7 @@ export function NewResearchView({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [maxTurns, setMaxTurns] = useState('');
   const [maxTokens, setMaxTokens] = useState('');
+  const [maxImages, setMaxImages] = useState('');
 
   const [hosts, setHosts] = useState<HostProfileSummary[]>([]);
   const [executionHost, setExecutionHost] = useState('');
@@ -163,6 +164,7 @@ export function NewResearchView({
     }
     if (maxTurns.trim()) payload.max_turns = parseInt(maxTurns.trim(), 10);
     if (maxTokens.trim()) payload.max_tokens = parseInt(maxTokens.trim(), 10);
+    if (maxImages.trim()) payload.max_images = parseInt(maxImages.trim(), 10);
     if (executionHost.trim()) payload.execution_host = executionHost.trim();
     return payload;
   };
@@ -443,6 +445,22 @@ export function NewResearchView({
                     setPreview(null);
                   }}
                   placeholder={String(meta?.creation_defaults.max_tokens ?? 1200000)}
+                  className="rounded-lg border px-2.5 py-1.5 font-mono text-[12.5px] outline-none"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span style={{ color: 'var(--text-muted)' }}>AI 生图张数上限（需先配置 image 路由）</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  value={maxImages}
+                  onChange={(e) => {
+                    setMaxImages(e.target.value);
+                    setPreview(null);
+                  }}
+                  placeholder={String(meta?.creation_defaults.max_images ?? 0)}
                   className="rounded-lg border px-2.5 py-1.5 font-mono text-[12.5px] outline-none"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
                 />

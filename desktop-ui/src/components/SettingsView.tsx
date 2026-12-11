@@ -71,6 +71,7 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
         review: data.routes?.review || '',
         writing: data.routes?.writing || '',
         code: data.routes?.code || '',
+        image: data.routes?.image || '',
       });
       if (data.profiles.length > 0) {
         const target =
@@ -136,6 +137,7 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
         review: res.settings.routes?.review || '',
         writing: res.settings.routes?.writing || '',
         code: res.settings.routes?.code || '',
+        image: res.settings.routes?.image || '',
       });
       if (selectedName === profileName) {
         loadForm(res.settings.profiles.find((p) => p.is_default) || res.settings.profiles[0] || null);
@@ -491,14 +493,14 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
       {/* Role-Based Model Routes Card */}
       {activeTab === 'models' && settings && settings.profiles.length > 0 && (
         <div
-          className="mt-5 rounded-2xl border p-5"
+          className="mx-4 mb-4 mt-3 shrink-0 rounded-2xl border p-4"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
         >
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <div>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
               <h2 className="text-[14.5px] font-semibold">分角色模型路由（Routes）</h2>
               <p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                显式指定看图审图、独立复审、报告写作与代码各自使用的模型连接；留空表示跟随默认文本模型。
+                显式指定看图审图、AI 生图（架构主图/示意图）、独立复审、报告写作与代码各自使用的模型连接；留空表示跟随默认或未启用。
               </p>
             </div>
             <button
@@ -517,7 +519,7 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
                   setSavingRoutes(false);
                 }
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
               style={{ backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)' }}
             >
               {savingRoutes ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
@@ -526,33 +528,38 @@ export function SettingsView({ onUpdated, onNotify }: SettingsViewProps) {
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {[
-              { key: 'text', label: '默认主模型 (text)', required: true },
-              { key: 'vision', label: '视觉看图 / 自动审图 (vision)', required: false },
-              { key: 'review', label: '独立复审 (review)', required: false },
-              { key: 'writing', label: '报告写作 (writing)', required: false },
-              { key: 'code', label: '代码任务 (code)', required: false },
-            ].map((role) => (
-              <label key={role.key} className="flex flex-col gap-1 text-[12px]">
-                <span style={{ color: 'var(--text-secondary)' }}>{role.label}</span>
-                <select
-                  value={routeDraft[role.key] || ''}
-                  onChange={(e) => setRouteDraft((prev) => ({ ...prev, [role.key]: e.target.value }))}
-                  className="rounded-xl border px-2.5 py-1.5 font-mono text-[12.5px] outline-none"
-                  style={{
-                    backgroundColor: 'var(--bg-app)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  {!role.required && <option value="">跟随默认 / 未配置</option>}
-                  {settings.profiles.map((p) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name} ({p.model})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
+              { key: 'text', label: '默认主模型 (text)', required: true, cap: 'text' },
+              { key: 'vision', label: '视觉看图 / 自动审图 (vision)', required: false, cap: 'vision' },
+              { key: 'image', label: 'AI 绘图 / 架构主图 (image)', required: false, cap: 'image_generate' },
+              { key: 'review', label: '独立复审 (review)', required: false, cap: 'text' },
+              { key: 'writing', label: '报告写作 (writing)', required: false, cap: 'text' },
+              { key: 'code', label: '代码任务 (code)', required: false, cap: 'text' },
+            ].map((role) => {
+              const matching = settings.profiles.filter((p) => p.capabilities.includes(role.cap));
+              const options = matching.length > 0 ? matching : settings.profiles;
+              return (
+                <label key={role.key} className="flex flex-col gap-1 text-[12px]">
+                  <span style={{ color: 'var(--text-secondary)' }}>{role.label}</span>
+                  <select
+                    value={routeDraft[role.key] || ''}
+                    onChange={(e) => setRouteDraft((prev) => ({ ...prev, [role.key]: e.target.value }))}
+                    className="rounded-xl border px-2.5 py-1.5 font-mono text-[12.5px] outline-none"
+                    style={{
+                      backgroundColor: 'var(--bg-app)',
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {!role.required && <option value="">跟随默认 / 未配置</option>}
+                    {options.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.name} ({p.model})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              );
+            })}
           </div>
         </div>
       )}
