@@ -497,6 +497,125 @@ def latex_image_targets(tex_text: str, source_dir: Path) -> list[str]:
     return targets
 
 
+def _consume_balanced(text: str, pos: int, open_ch: str = "{", close_ch: str = "}") -> tuple[str, int] | None:
+    """Read one balanced `{...}` or `[...]` group starting at `pos` (after optional whitespace)."""
+    n = len(text)
+    while pos < n and text[pos] in " \t\r\n":
+        pos += 1
+    if pos >= n or text[pos] != open_ch:
+        return None
+    depth = 1
+    start = pos + 1
+    pos += 1
+    while pos < n and depth > 0:
+        ch = text[pos]
+        if ch == "\\" and pos + 1 < n:
+            pos += 2
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+        pos += 1
+    if depth != 0:
+        return None
+    return text[start : pos - 1], pos
+
+
+def _strip_latex_commands(text: str, commands: set[str], *, req_args: int = 1) -> str:
+    """Remove LaTeX commands with optional `[...]` and `req_args` brace-balanced `{...}` arguments."""
+    pattern = re.compile(r"\\(" + "|".join(sorted(commands, key=len, reverse=True)) + r")(?![A-Za-z])\*?")
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = pattern.search(text, pos)
+        if not match:
+            out.append(text[pos:])
+            break
+        out.append(text[pos : match.start()])
+        cursor = match.end()
+        while True:
+            opt = _consume_balanced(text, cursor, "[", "]")
+            if opt is None:
+                break
+            cursor = opt[1]
+        for _ in range(req_args):
+            grp = _consume_balanced(text, cursor, "{", "}")
+            if grp is None:
+                break
+            cursor = grp[1]
+        pos = cursor
+    return "".join(out)
+
+
+def _convert_latex_tabulars(text: str) -> str:
+    """Convert `tabular`, `tabular*`, and `tabularx` environments to Markdown tables with brace-balanced col specs."""
+    start_re = re.compile(r"\\begin\{(tabular\*?|tabularx)\}")
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = start_re.search(text, pos)
+        if not match:
+            out.append(text[pos:])
+            break
+        out.append(text[pos : match.start()])
+        env = match.group(1)
+        end_tag = f"\\end{{{env}}}"
+        end_idx = text.find(end_tag, match.end())
+        if end_idx == -1:
+            out.append(text[match.start() :])
+            break
+
+        cursor = match.end()
+        # Optional vertical alignment [t|b|c]
+        opt = _consume_balanced(text, cursor, "[", "]")
+        if opt is not None:
+            cursor = opt[1]
+        # tabular* / tabularx take {width}{colspec}; tabular takes {colspec}
+        arg_count = 2 if env in {"tabular*", "tabularx"} else 1
+        for _ in range(arg_count):
+            grp = _consume_balanced(text, cursor, "{", "}")
+            if grp is not None:
+                cursor = grp[1]
+
+        raw_tab = text[cursor:end_idx]
+        # Strip table rule / spacing macros cleanly
+        raw_tab = _strip_latex_commands(raw_tab, {"cline", "cmidrule", "addlinespace", "setlength", "renewcommand"}, req_args=1)
+        raw_tab = re.sub(r"\\(?:toprule|midrule|bottomrule|hline|noalign\{[^}]*\})(?:\[[^\]]*\])?", "", raw_tab)
+        # Unwrap \multicolumn{n}{spec}{content} -> content
+        mc_re = re.compile(r"\\multicolumn(?![A-Za-z])")
+        while True:
+            m_mc = mc_re.search(raw_tab)
+            if not m_mc:
+                break
+            c = m_mc.end()
+            g1 = _consume_balanced(raw_tab, c)
+            g2 = _consume_balanced(raw_tab, g1[1]) if g1 else None
+            g3 = _consume_balanced(raw_tab, g2[1]) if g2 else None
+            if not g3:
+                break
+            raw_tab = raw_tab[: m_mc.start()] + g3[0] + raw_tab[g3[1] :]
+
+        rows = [r.strip() for r in re.split(r"\\\\(?:[ \t]*\[[^\]]*\])?", raw_tab) if r.strip()]
+        md_rows: list[str] = []
+        col_count = 0
+        for row in rows:
+            cells = [re.sub(r"\s+", " ", c.strip()).replace("|", "\\|") for c in re.split(r"(?<!\\)&", row)]
+            if not any(cells):
+                continue
+            if not md_rows:
+                col_count = len(cells)
+                md_rows.append("| " + " | ".join(cells) + " |")
+                md_rows.append("| " + " | ".join("---" for _ in range(col_count)) + " |")
+            else:
+                padded = (cells + [""] * col_count)[:col_count]
+                md_rows.append("| " + " | ".join(padded) + " |")
+        if md_rows:
+            out.append("\n\n" + "\n".join(md_rows) + "\n\n")
+        pos = end_idx + len(end_tag)
+    return "".join(out)
+
+
 def _latex_to_markdown_for_html(tex_text: str, *, source_dir: Path) -> tuple[str, str | None]:
     """Convert a LaTeX manuscript (`.tex` + optional `references.bib`) to Markdown for HTML export."""
     expanded = _expand_latex_inputs(tex_text, source_dir)
@@ -504,48 +623,62 @@ def _latex_to_markdown_for_html(tex_text: str, *, source_dir: Path) -> tuple[str
     lines = [re.sub(r"(?<!\\)%.*$", "", ln) for ln in expanded.splitlines()]
     clean = "\n".join(lines)
 
-    title_match = re.search(r"\\title(?:\[[^\]]*\])?\{((?:[^{}]|\{[^{}]*\})*)\}", clean)
-    tex_title = re.sub(r"\s+", " ", title_match.group(1)).strip() if title_match else None
+    # Extract \title{...} with balanced braces
+    tex_title: str | None = None
+    m_title = re.search(r"\\title(?![A-Za-z])", clean)
+    if m_title:
+        c = m_title.end()
+        opt = _consume_balanced(clean, c, "[", "]")
+        if opt is not None:
+            c = opt[1]
+        grp = _consume_balanced(clean, c)
+        if grp is not None:
+            tex_title = re.sub(r"\\\\", " ", grp[0])
+            tex_title = re.sub(r"\s+", " ", tex_title).strip()
 
     body_match = re.search(r"\\begin\{document\}(.*?)\\end\{document\}", clean, re.DOTALL)
     body = body_match.group(1) if body_match else clean
+
+    # Strip ACM/LaTeX frontmatter metadata and non-content environments inside \begin{document}
+    body = re.sub(r"\\begin\{CCSXML\}.*?\\end\{CCSXML\}", "", body, flags=re.DOTALL)
+    body = _strip_latex_commands(body, {"renewcommand", "newcommand", "setlength", "addtolength", "setcounter"}, req_args=2)
+    body = _strip_latex_commands(
+        body,
+        {
+            "title", "subtitle", "author", "affiliation", "institution", "city", "country",
+            "email", "orcid", "keywords", "ccsdesc", "setcopyright", "copyrightyear",
+            "acmYear", "acmDOI", "acmISBN", "acmConference", "acmBooktitle",
+            "received", "label", "bibliographystyle", "bibliography", "vspace", "hspace",
+            "pagestyle", "thispagestyle", "settopmatter",
+        },
+        req_args=1,
+    )
 
     # Resolve citations against adjacent references.bib if present
     bib_entries = _parse_bibtex_entries(source_dir / "references.bib")
     cited_order: list[str] = []
 
     def _cite_repl(match: re.Match[str]) -> str:
-        keys = [k.strip() for k in match.group(1).split(",") if k.strip()]
-        nums: list[str] = []
+        kind = match.group(1)
+        keys = [k.strip() for k in match.group(2).split(",") if k.strip()]
+        parts_c: list[str] = []
         for k in keys:
             if k not in cited_order:
                 cited_order.append(k)
-            nums.append(str(cited_order.index(k) + 1))
-        return f"[{', '.join(nums)}]"
+            num = cited_order.index(k) + 1
+            if kind == "t" and k in bib_entries:
+                first = bib_entries[k].split(".")[0].split(" and ")[0].strip()
+                parts_c.append(f"{first} [{num}]" if first else f"[{num}]")
+            else:
+                parts_c.append(str(num))
+        if kind == "t":
+            return ", ".join(parts_c)
+        return f"[{', '.join(parts_c)}]"
 
-    body = re.sub(r"\\cite[pt]?(?:\[[^\]]*\])*\{([^}]+)\}", _cite_repl, body)
+    body = re.sub(r"\\cite([pt]?)(?:\[[^\]]*\])*\{([^}]+)\}", _cite_repl, body)
 
-    # Convert tabular environments to Markdown tables
-    def _tabular_repl(match: re.Match[str]) -> str:
-        raw_tab = match.group(1)
-        raw_tab = re.sub(r"\\(?:toprule|midrule|bottomrule|hline|cline\{[^}]*\})", "", raw_tab)
-        rows = [r.strip() for r in re.split(r"\\\\", raw_tab) if r.strip()]
-        md_rows: list[str] = []
-        for idx, row in enumerate(rows):
-            cells = [re.sub(r"\s+", " ", c.strip()) for c in row.split("&")]
-            if not any(cells):
-                continue
-            md_rows.append("| " + " | ".join(cells) + " |")
-            if idx == 0:
-                md_rows.append("| " + " | ".join("---" for _ in cells) + " |")
-        return "\n\n" + "\n".join(md_rows) + "\n\n" if md_rows else ""
-
-    body = re.sub(
-        r"\\begin\{tabular[*x]?\}(?:\{[^}]*\}){1,2}(.*?)\\end\{tabular[*x]?\}",
-        _tabular_repl,
-        body,
-        flags=re.DOTALL,
-    )
+    # Convert tabular / tabular* / tabularx environments with brace-balanced colspecs
+    body = _convert_latex_tabulars(body)
 
     # Convert \includegraphics to Markdown image (preferring adjacent .png if .pdf is referenced)
     def _img_repl(match: re.Match[str]) -> str:
@@ -559,17 +692,23 @@ def _latex_to_markdown_for_html(tex_text: str, *, source_dir: Path) -> tuple[str
     body = re.sub(r"\\section\*?\{([^}]+)\}", r"\n\n## \1\n\n", body)
     body = re.sub(r"\\subsection\*?\{([^}]+)\}", r"\n\n### \1\n\n", body)
     body = re.sub(r"\\subsubsection\*?\{([^}]+)\}", r"\n\n#### \1\n\n", body)
-    body = re.sub(r"\\caption\{((?:[^{}]|\{[^{}]*\})*)\}", r"\n*\1*\n", body)
-    body = re.sub(r"\\item\s+", "\n- ", body)
+    body = re.sub(r"\\paragraph\*?\{([^}]+)\}", r"\n\n**\1.** ", body)
+    body = re.sub(r"\\caption\{((?:[^{}]|\{[^{}]*\})*)\}", r"\n\n*\1*\n\n", body)
+    body = re.sub(r"\\item(?:\[[^\]]*\])?\s+", "\n- ", body)
     body = re.sub(r"\\textbf\{((?:[^{}]|\{[^{}]*\})*)\}", r"**\1**", body)
     body = re.sub(r"\\(?:textit|emph)\{((?:[^{}]|\{[^{}]*\})*)\}", r"*\1*", body)
     body = re.sub(r"\\texttt\{((?:[^{}]|\{[^{}]*\})*)\}", r"`\1`", body)
     body = re.sub(r"\\href\{([^}]+)\}\{([^}]+)\}", r"[\2](\1)", body)
     body = re.sub(r"\\url\{([^}]+)\}", r"`\1`", body)
-    # Strip boilerplate commands & environment wrappers while keeping content
-    body = re.sub(r"\\(?:maketitle|tableofcontents|centering|label\{[^}]*\}|bibliographystyle\{[^}]*\}|bibliography\{[^}]*\})", "", body)
-    body = re.sub(r"\\(?:begin|end)\{(?:figure\*?|table\*?|itemize|enumerate|center|quote)\}(?:\[[^\]]*\])?", "", body)
-    body = body.replace("\\%", "%").replace("\\_", "_").replace("\\&", "&")
+    # Strip zero-arg layout switches & environment wrappers while keeping content
+    body = re.sub(
+        r"\\(?:maketitle|tableofcontents|centering|raggedright|raggedleft|noindent|clearpage|newpage|"
+        r"smallskip|medskip|bigskip|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge)(?![A-Za-z])",
+        "",
+        body,
+    )
+    body = re.sub(r"\\(?:begin|end)\{(?:figure\*?|table\*?|itemize|enumerate|description|center|quote|minipage)\}(?:\[[^\]]*\])*(?:\{[^}]*\})?", "", body)
+    body = body.replace("\\%", "%").replace("\\_", "_").replace("\\&", "&").replace("~", " ")
 
     parts = []
     if tex_title:
