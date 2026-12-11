@@ -68,6 +68,12 @@ def _shutdown_workspace(httpd, workspace: Workspace) -> None:
             stop.set()
     for thread, _ in workers:
         thread.join(timeout=3.0)
+    try:
+        from simple_ar.runtime.ssh_pool import default_ssh_pool
+
+        default_ssh_pool().close_all()
+    except Exception:
+        pass
 
 
 def _load_project_env(project_root: Path) -> None:

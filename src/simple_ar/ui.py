@@ -87,6 +87,7 @@ class Workspace:
         self.pool = SessionWorkerPool(self.lock, self.workers, max_concurrent=4)
         self.errors: dict[str, str] = {}
         self.live_progress: dict[str, dict[str, Any]] = {}
+        self._telemetry_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self.auto_approve: set[str] = set()
         self.creation_key = secrets.token_bytes(32)
 
@@ -269,13 +270,22 @@ class Workspace:
         return backend.probe().to_dict()
 
     def host_telemetry(self, host_id: str) -> dict:
-        """Fetch a read-only GPU/host telemetry snapshot."""
+        """Fetch a read-only GPU/host telemetry snapshot (with a short 4s per-host TTL cache)."""
         from simple_ar.runtime.hosts import HostCatalog
         from simple_ar.runtime.ssh_backend import SSHRemoteBackend
 
+        now = time.monotonic()
+        with self.lock:
+            cached = self._telemetry_cache.get(host_id)
+            if cached is not None and (now - cached[0]) < 4.0:
+                return dict(cached[1])
+
         profile = HostCatalog.discover(self.project).get(host_id)
         backend = SSHRemoteBackend(profile)
-        return backend.telemetry().to_dict()
+        result = backend.telemetry().to_dict()
+        with self.lock:
+            self._telemetry_cache[host_id] = (time.monotonic(), dict(result))
+        return result
 
     def _hosts_config_path(self) -> Path:
         from simple_ar.runtime.hosts import HostCatalog
@@ -316,6 +326,8 @@ class Workspace:
             max_pull_file_mb=max_pull,
             env_file=self.project / '.env',
         )
+        with self.lock:
+            self._telemetry_cache.pop(str(data.get('host_id', '')).strip(), None)
         return self.hosts()
 
     def delete_host_entry(self, data: dict) -> dict:
@@ -1047,18 +1059,21 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
 
         def send(self, status, content, kind='application/json', *, headers=None, allow_inline_style=False):
             raw = content if isinstance(content, bytes) else json.dumps(public_data(content), ensure_ascii=False).encode()
-            self.send_response(status)
-            self.send_header('Content-Type', kind)
-            self.send_header('Content-Length', str(len(raw)))
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Referrer-Policy', 'no-referrer')
-            style_src = "style-src 'self' 'unsafe-inline'" if allow_inline_style else "style-src 'self'"
-            self.send_header('Content-Security-Policy', f"default-src 'self'; img-src 'self' blob: data:; script-src 'self'; {style_src}; object-src 'none'; frame-ancestors 'none'")
-            for name, value in (headers or {}).items():
-                self.send_header(name, value)
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header('Content-Type', kind)
+                self.send_header('Content-Length', str(len(raw)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Referrer-Policy', 'no-referrer')
+                style_src = "style-src 'self' 'unsafe-inline'" if allow_inline_style else "style-src 'self'"
+                self.send_header('Content-Security-Policy', f"default-src 'self'; img-src 'self' blob: data:; script-src 'self'; {style_src}; object-src 'none'; frame-ancestors 'none'")
+                for name, value in (headers or {}).items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
 
         def guard(self, mutation=False):
             if self.headers.get('Host') != self.server.authority:

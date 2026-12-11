@@ -160,10 +160,11 @@ class OpenSSHTransport:
 
 
 class ParamikoTransport:
-    """Uses Paramiko for password_env cloud containers (e.g. Paratera/AutoDL on Windows)."""
+    """Multiplexed persistent Paramiko transport for password_env cloud containers."""
 
-    def __init__(self, profile: HostProfile) -> None:
+    def __init__(self, profile: HostProfile, *, pool: Any | None = None) -> None:
         self._profile = profile
+        self._pool = pool
 
     def exec_command(
         self,
@@ -173,40 +174,10 @@ class ParamikoTransport:
         timeout_sec: float = 60.0,
         on_chunk: Callable[[str, str], None] | None = None,
     ) -> RemoteExecResult:
-        try:
-            import paramiko
-        except ImportError as exc:
-            raise RuntimeError(
-                "paramiko is required for password_env SSH hosts; install with `uv pip install paramiko`"
-            ) from exc
+        from simple_ar.runtime.ssh_pool import default_ssh_pool
 
-        password = self._profile.resolve_password()
-        if self._profile.password_env and not password:
-            raise RuntimeError(
-                f"SSH password environment variable {self._profile.password_env!r} is not set"
-            )
-
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        connect_kwargs: dict[str, Any] = {
-            "hostname": self._profile.host,
-            "port": self._profile.port,
-            "username": self._profile.user or None,
-            "timeout": self._profile.connect_timeout_sec,
-            "look_for_keys": not bool(password),
-            "allow_agent": not bool(password),
-        }
-        if password:
-            connect_kwargs["password"] = password
-        elif self._profile.identity_file:
-            connect_kwargs["key_filename"] = str(Path(self._profile.identity_file).expanduser())
-
-        client.connect(**connect_kwargs)
-        try:
-            transport = client.get_transport()
-            if transport is None:
-                raise RuntimeError("SSH transport unavailable after connect")
-            channel = transport.open_session(timeout=self._profile.connect_timeout_sec)
+        pool = self._pool if self._pool is not None else default_ssh_pool()
+        with pool.session_channel(self._profile) as channel:
             channel.exec_command(command)
             if stdin_bytes is not None:
                 channel.sendall(stdin_bytes)
@@ -243,8 +214,6 @@ class ParamikoTransport:
 
             code = 124 if timed_out else channel.recv_exit_status()
             return RemoteExecResult(code, bytes(out_buf), bytes(err_buf), timed_out=timed_out)
-        finally:
-            client.close()
 
 
 def _should_exclude(rel_posix: str, patterns: tuple[str, ...]) -> bool:
