@@ -281,8 +281,11 @@ export function Sidebar({
                     </div>
                   </button>
 
-                  {item.task !== '.' && !item.worker_live && (
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                  {item.task !== '.' && !item.worker_live && editingTask !== item.task && (
+                    <div
+                      className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-md px-1 py-0.5 opacity-0 shadow-sm transition-opacity group-hover:pointer-events-auto group-hover:opacity-100"
+                      style={{ backgroundColor: selected ? 'var(--bg-surface-hover)' : 'var(--bg-sidebar)' }}
+                    >
                       {onRenameTask && (
                         <button
                           onClick={(e) => {
