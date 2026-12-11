@@ -1352,6 +1352,52 @@ class LocalWorkspaceTests(unittest.TestCase):
                     'path': '../actions.json',
                 })
 
+    def test_reconcile_interrupted_process_marks_stopped_and_settles_ledger(self):
+        from simple_ar.core.artifacts import write_json
+        from simple_ar.core.budget import BudgetLedger
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            tasks = root / 'tasks'
+            tasks.mkdir()
+            task_root = tasks / 'gamma'
+            ToolApplication.create(
+                task_root,
+                'Recover interrupted process without replay',
+                model=None,
+                sources={},
+                process_limits={'process_invocations': 5, 'process_wall_seconds': 300},
+            )
+            ledger = BudgetLedger.load(task_root / 'budget_ledger.json')
+            ledger.reserve('process-native-tool-0001', {'process_invocations': 1}, purpose='ssh_process:test')
+            proc_dir = task_root / 'tools' / 'processes' / 'native-tool-0001'
+            proc_dir.mkdir(parents=True, exist_ok=True)
+            receipt = proc_dir / 'invocation.json'
+            write_json(receipt, {
+                'schema_version': 'process_invocation.v1',
+                'invocation_id': 'native-tool-0001',
+                'argv': ['python', '-c', 'print(1)'],
+                'cwd': str((task_root / 'workspace').resolve()),
+                'timeout_sec': 60,
+                'status': 'running',
+                'started_at': '2026-12-11T12:00:00+00:00',
+            })
+            workspace = Workspace(root, [root], tasks)
+            res = workspace.mutate({
+                'op': 'reconcile_interrupted_process',
+                'task': 'gamma',
+                'auto_resume': False,
+            })
+            self.assertEqual(res['reconciled'], ['native-tool-0001'])
+            updated = json.loads(receipt.read_text(encoding='utf-8'))
+            self.assertEqual(updated['status'], 'stopped')
+            self.assertIsNone(updated['returncode'])
+            self.assertIn('no replay', updated['stop_reason'])
+            settled_ledger = BudgetLedger.load(task_root / 'budget_ledger.json')
+            entry = next(e for e in settled_ledger.entries if e.reservation_id == 'process-native-tool-0001')
+            self.assertEqual(entry.status, 'settled')
+            self.assertEqual(entry.actual['process_invocations'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

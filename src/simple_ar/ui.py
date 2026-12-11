@@ -1184,6 +1184,53 @@ class Workspace:
                     progress=lambda _: None,
                 )
                 return {'task': name, 'authorized': allowances, 'auto_resume': False, 'message': '已追加剩余额度（未自动续跑，可随时发送新指令）'}
+            if op == 'reconcile_interrupted_process':
+                from simple_ar.core.artifacts import read_json as _read_json, write_json as _write_json
+                from simple_ar.core.budget import BudgetLedger
+                from simple_ar.core.process import reconcile_interrupted_process
+
+                proc_dir = root / 'tools' / 'processes'
+                if not proc_dir.is_dir():
+                    raise ValueError('未找到可恢复的中断进程记录。')
+                ledger = BudgetLedger.load(root / 'budget_ledger.json')
+                reconciled_ids: list[str] = []
+                for child in sorted(proc_dir.iterdir()):
+                    receipt_path = child / 'invocation.json'
+                    if not receipt_path.is_file():
+                        continue
+                    bounded(receipt_path, root)
+                    rec = _read_json(receipt_path)
+                    if rec.get('status') not in {'finished', 'stopped'}:
+                        reconcile_interrupted_process(
+                            receipt_path,
+                            ledger,
+                            reason='Interrupted by client shutdown; confirmed stopped by user (no replay)',
+                        )
+                        reconciled_ids.append(str(rec.get('invocation_id') or child.name))
+                if not reconciled_ids:
+                    raise ValueError('当前没有未结束的中断进程记录。')
+                manifest_path = root / 'session_manifest.json'
+                if manifest_path.is_file():
+                    manifest = _read_json(manifest_path)
+                    manifest['status_reason'] = (
+                        f"已确认中断进程已结束（未重放）：{', '.join(reconciled_ids)}"
+                    )
+                    _write_json(manifest_path, manifest)
+                auto_resume = data.get('auto_resume', True) is not False
+                if auto_resume:
+                    self.dispatch(name, root, {})
+                    return {
+                        'task': name,
+                        'reconciled': reconciled_ids,
+                        'auto_resume': True,
+                        'message': f"已确认 {len(reconciled_ids)} 个中断进程结束（未重放）并继续执行",
+                    }
+                return {
+                    'task': name,
+                    'reconciled': reconciled_ids,
+                    'auto_resume': False,
+                    'message': f"已确认 {len(reconciled_ids)} 个中断进程结束（未重放），可点击继续",
+                }
             if op not in {'resume', 'approve', 'reject'}:
                 raise ValueError('Unsupported operation')
             kwargs = {}
@@ -1409,7 +1456,7 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
             except PermissionError:
                 self.send(403, {'error': 'Local host/origin/session protection rejected request'})
             except ValueError as exc:
-                if op in {'save_model_profile', 'delete_model_profile', 'save_model_routes', 'set_models_config_path', 'save_host', 'delete_host', 'rename_task', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task', 'revise_figure', 'reveal_file', 'open_file_external', 'resolve_file_path'} and str(exc):
+                if op in {'save_model_profile', 'delete_model_profile', 'save_model_routes', 'set_models_config_path', 'save_host', 'delete_host', 'rename_task', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task', 'revise_figure', 'reveal_file', 'open_file_external', 'resolve_file_path', 'reconcile_interrupted_process'} and str(exc):
                     self.send(400, {'error': public_text(str(exc))})
                 else:
                     self.send(400, {'error': 'Action rejected; check confirmation, caps, current proposal and original task records'})

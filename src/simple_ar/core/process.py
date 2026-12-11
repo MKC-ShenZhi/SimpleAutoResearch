@@ -380,6 +380,68 @@ def settle_process_record(record: dict, ledger: BudgetLedger) -> None:
     )
 
 
+def reconcile_interrupted_process(
+    receipt_path: Path,
+    ledger: BudgetLedger,
+    *,
+    reason: str = "Interrupted by client shutdown; confirmed stopped without replay",
+) -> dict:
+    """Finalize an orphaned 'running' process receipt as 'stopped' without replaying it.
+
+    Preserves audit integrity: accounts for the spent process invocation and bounded
+    elapsed wall time in BudgetLedger and records empty/available tails rather than
+    re-executing a potentially side-effecting command.
+    """
+    from datetime import datetime, timezone
+
+    record = read_json(receipt_path)
+    if record.get("status") in {"finished", "stopped"}:
+        settle_process_record(record, ledger)
+        return record
+    now = datetime.now(timezone.utc)
+    timeout_sec = float(record.get("timeout_sec") or 60.0)
+    duration_sec = 0.0
+    started_raw = record.get("started_at")
+    if isinstance(started_raw, str) and started_raw.strip():
+        try:
+            started_dt = datetime.fromisoformat(started_raw.replace("Z", "+00:00"))
+            duration_sec = max(0.0, min(timeout_sec, (now - started_dt).total_seconds()))
+        except ValueError:
+            duration_sec = 0.0
+    output_dir = receipt_path.parent
+    output: dict[str, str] = {}
+    streams: dict[str, dict] = {}
+    for stream_name in ("stdout", "stderr"):
+        log_path = output_dir / f"{stream_name}.log"
+        text = ""
+        size = 0
+        if log_path.is_file():
+            raw = log_path.read_bytes()
+            size = len(raw)
+            text = raw[-12000:].decode("utf-8", errors="replace").replace("\r\n", "\n")
+        output[stream_name] = text
+        streams[stream_name] = {
+            "bytes_seen": size,
+            "log_bytes_written": size,
+            "log_bytes_discarded": 0,
+            "tail_bytes_discarded": max(0, size - 12000),
+            "observation_source": "interrupted_reconcile",
+            "final_tail_available": False,
+        }
+    record.update(
+        status="stopped",
+        returncode=None,
+        stop_reason=reason,
+        duration_sec=round(duration_sec, 3),
+        finished_at=now.isoformat(),
+        output=output,
+        streams=streams,
+    )
+    write_json(receipt_path, record)
+    settle_process_record(record, ledger)
+    return record
+
+
 def _run_process(
     spec: ProcessSpec,
     *,

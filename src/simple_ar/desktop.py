@@ -66,14 +66,16 @@ def _shutdown_workspace(httpd, workspace: Workspace) -> None:
         workers = list(workspace.workers.values())
         for _, stop in workers:
             stop.set()
-    for thread, _ in workers:
-        thread.join(timeout=3.0)
+    # Close pooled SSH channels first so any blocked remote run_process unblocks
+    # promptly and can finalize its receipt before worker threads are joined.
     try:
         from simple_ar.runtime.ssh_pool import default_ssh_pool
 
         default_ssh_pool().close_all()
     except Exception:
         pass
+    for thread, _ in workers:
+        thread.join(timeout=8.0)
 
 
 def _load_project_env(project_root: Path) -> None:

@@ -139,6 +139,24 @@ export function SessionView({
     ((typeof remaining.llm_requests === 'number' && remaining.llm_requests <= 0) ||
       (typeof remaining.total_tokens === 'number' && remaining.total_tokens < 25000) ||
       /allowance|budget|exhausted/i.test(snapshot.manifest.status_reason || ''));
+  const hasInterruptedProcess =
+    !snapshot.worker_live &&
+    /Process is live or unknown|live or unknown; cannot replay/i.test(
+      `${snapshot.manifest.status_reason || ''} ${snapshot.worker_error || ''}`
+    );
+
+  const handleReconcileInterrupted = async () => {
+    try {
+      setBusy('reconcile');
+      const res = await api.reconcileInterruptedProcess(snapshot.task, true);
+      onNotify(res.message || '已确认中断进程结束并继续执行');
+      await onReload();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '恢复中断进程失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const handlePause = async () => {
     try {
@@ -825,6 +843,34 @@ export function SessionView({
                 </div>
               </div>
             ))}
+
+          {/* Interrupted Process Recovery Card */}
+          {hasInterruptedProcess && (
+            <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-[13px]">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="font-medium text-amber-300">
+                    检测到上次关闭客户端时有一条命令被异常中断（无法自动重放）
+                  </div>
+                  <div className="text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    出于安全与账本审计约束，系统不会在未知状态下自动重跑已发出的进程。确认该命令已停止后，可将其标记为「已中断（不重放）」并立即恢复当前会话。
+                  </div>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleReconcileInterrupted()}
+                      disabled={busy === 'reconcile'}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-1.5 text-[12.5px] font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                    >
+                      {busy === 'reconcile' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                      <span>确认命令已中断并继续任务</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Running Indicator */}
           {snapshot.worker_live && (

@@ -164,6 +164,12 @@ export const api = {
     }),
 
   stopTask: (task: string) => apiPost<{ message: string }>({ op: 'stop', task }),
+  reconcileInterruptedProcess: (task: string, autoResume = true) =>
+    apiPost<{ task: string; reconciled: string[]; auto_resume: boolean; message: string }>({
+      op: 'reconcile_interrupted_process',
+      task,
+      auto_resume: autoResume,
+    }),
   resumeTask: (task: string, autoApprove?: boolean) =>
     apiPost<{ task: string; message: string }>({
       op: 'resume',
