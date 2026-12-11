@@ -1261,8 +1261,34 @@ class Workspace:
                     self.auto_approve.add(name)
                 elif data.get('auto_approve') is False:
                     self.auto_approve.discard(name)
+                if data.get('retry_model') is True or self._needs_model_retry(root):
+                    kwargs['retry_model'] = True
             self.dispatch(name, root, kwargs)
             return {'task': name, 'message': 'Worker dispatched; task outcome remains in original manifest'}
+
+    def _needs_model_retry(self, root: Path) -> bool:
+        """Return True when the pending operation is a failed model call without a durable reply."""
+        try:
+            state = self.record(root, 'actions.json')
+        except Exception:
+            return False
+        pending = state.get('pending')
+        if not isinstance(pending, dict):
+            return False
+        active = pending.get('action') if pending.get('inspection') else pending
+        if not isinstance(active, dict) or active.get('kind') != 'model':
+            return False
+        attempt_id = active.get('attempt')
+        if not isinstance(attempt_id, str) or not attempt_id:
+            return False
+        attempt_dir = root / 'attempts' / attempt_id
+        if not (attempt_dir / 'attempt_manifest.json').is_file() or (attempt_dir / 'native_result.json').is_file():
+            return False
+        try:
+            manifest = self.record(root, f'attempts/{attempt_id}/attempt_manifest.json')
+        except Exception:
+            return False
+        return manifest.get('status') == 'failed'
 
     def dispatch(self, name: str, root: Path, kwargs: dict) -> None:
         """Launch a local worker under self.lock; no input or task state is owned here."""

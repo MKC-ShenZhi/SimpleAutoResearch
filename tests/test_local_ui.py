@@ -1398,6 +1398,46 @@ class LocalWorkspaceTests(unittest.TestCase):
             self.assertEqual(entry.status, 'settled')
             self.assertEqual(entry.actual['process_invocations'], 1)
 
+    def test_resume_passes_retry_model_for_failed_model_turn_without_durable_reply(self):
+        from simple_ar.core.artifacts import read_json, write_json
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            tasks = root / 'tasks'
+            tasks.mkdir()
+            task_root = tasks / 'delta'
+            ToolApplication.create(
+                task_root,
+                'Retry failed LLM call cleanly on UI resume',
+                model=None,
+                sources={},
+                process_limits={'process_invocations': 2, 'process_wall_seconds': 60},
+            )
+            workspace = Workspace(root, [root], tasks)
+            self.assertFalse(workspace._needs_model_retry(task_root))
+
+            state = read_json(task_root / 'actions.json')
+            state['pending'] = {'kind': 'model', 'attempt': 'native-turn-0001'}
+            write_json(task_root / 'actions.json', state)
+            attempt_dir = task_root / 'attempts' / 'native-turn-0001'
+            attempt_dir.mkdir(parents=True, exist_ok=True)
+            write_json(attempt_dir / 'attempt_manifest.json', {
+                'schema_version': 'attempt_manifest.v1',
+                'attempt_id': 'native-turn-0001',
+                'capability': 'native_turn',
+                'status': 'failed',
+            })
+            self.assertTrue(workspace._needs_model_retry(task_root))
+
+            dispatched = []
+            with patch.object(workspace, 'dispatch', side_effect=lambda name, r, kw: dispatched.append((name, kw))):
+                workspace.mutate({'op': 'resume', 'task': 'delta'})
+            self.assertEqual(dispatched, [('delta', {'retry_model': True})])
+
+            # Once a durable native_result.json exists, normal recovery applies (no retry_model).
+            write_json(attempt_dir / 'native_result.json', {'content': 'ok'})
+            self.assertFalse(workspace._needs_model_retry(task_root))
+
 
 if __name__ == '__main__':
     unittest.main()
