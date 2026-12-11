@@ -323,6 +323,7 @@ class SSHRemoteBackend:
         self.profile = profile
         self._task_id = re.sub(r"[^A-Za-z0-9._-]", "_", task_id) or "default"
         self._local_workspace = local_workspace.resolve() if local_workspace else None
+        self._cached_remote_manifest: dict[str, list[int]] | None = None
         if transport is not None:
             self._transport = transport
         elif profile.password_env:
@@ -427,19 +428,24 @@ class SSHRemoteBackend:
         excludes = tuple(dict.fromkeys([*self.profile.sync_excludes, *exclude]))
         local_files = _local_manifest(local_root, excludes)
 
-        # Fetch existing remote manifest (if any) to compute incremental delta.
+        # Reuse in-memory remote manifest cache when available to eliminate
+        # redundant SSH round-trips on consecutive remote commands.
         remote_ws = shlex.quote(self.remote_workspace)
-        manifest_cmd = (
-            f"mkdir -p {remote_ws} && "
-            f"cat {remote_ws}/.sar_sync_manifest.json 2>/dev/null || echo '{{}}'"
-        )
-        m_res = self._transport.exec_command(manifest_cmd, timeout_sec=self.profile.connect_timeout_sec)
-        try:
-            remote_manifest = json.loads(m_res.stdout.decode("utf-8", errors="replace") or "{}")
-            if not isinstance(remote_manifest, dict):
+        if self._cached_remote_manifest is not None:
+            remote_manifest = self._cached_remote_manifest
+        else:
+            manifest_cmd = (
+                f"mkdir -p {remote_ws} && "
+                f"cat {remote_ws}/.sar_sync_manifest.json 2>/dev/null || echo '{{}}'"
+            )
+            m_res = self._transport.exec_command(manifest_cmd, timeout_sec=self.profile.connect_timeout_sec)
+            try:
+                remote_manifest = json.loads(m_res.stdout.decode("utf-8", errors="replace") or "{}")
+                if not isinstance(remote_manifest, dict):
+                    remote_manifest = {}
+            except json.JSONDecodeError:
                 remote_manifest = {}
-        except json.JSONDecodeError:
-            remote_manifest = {}
+            self._cached_remote_manifest = dict(remote_manifest)
 
         changed = [
             rel for rel, meta in local_files.items()
@@ -469,6 +475,7 @@ class SSHRemoteBackend:
             stdin_bytes=m_bytes,
             timeout_sec=self.profile.connect_timeout_sec,
         )
+        self._cached_remote_manifest = merged_manifest
         return SyncSummary(
             direction="push",
             files_transferred=len(changed),
@@ -549,6 +556,7 @@ class SSHRemoteBackend:
                     stdin_bytes=json.dumps(updated_manifest, sort_keys=True).encode("utf-8"),
                     timeout_sec=self.profile.connect_timeout_sec,
                 )
+                self._cached_remote_manifest = updated_manifest
             return SyncSummary(
                 direction="pull",
                 files_transferred=files,
