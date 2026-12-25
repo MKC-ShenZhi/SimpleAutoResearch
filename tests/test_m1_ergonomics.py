@@ -40,6 +40,15 @@ class M1ErgonomicsTests(unittest.TestCase):
         self.assertIn("total_tokens 14000/100000 remaining (14%)", notice_tok)
         self.assertNotIn("llm_requests", notice_tok)
 
+        low_proc = BudgetLedger({"llm_requests": 50, "total_tokens": 2_000_000, "process_invocations": 35})
+        low_proc.reserve("r1", {"process_invocations": 30})
+        low_proc.settle("r1", {"process_invocations": 30})
+        notice_proc = budget_pacing_notice(low_proc)
+        self.assertIsNotNone(notice_proc)
+        assert notice_proc is not None
+        self.assertIn("process_invocations 5/35 remaining", notice_proc)
+        self.assertNotIn("CRITICAL", notice_proc)
+
     def test_throttled_process_progress_throttles_and_handles_cr_and_errors(self) -> None:
         now = [100.0]
         emitted: list[tuple[float, str, str]] = []

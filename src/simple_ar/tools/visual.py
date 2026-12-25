@@ -101,11 +101,33 @@ class VisualToolGateway:
             self.validate_feedback(self.workspace, identity, arguments,
                 {'input_sha256': input_hashes, 'review': report})
             prefix = f"workspace/visual-reviews/{identity}"
+            counts = report.get("summary") if isinstance(report, dict) else {}
+            if isinstance(counts, dict):
+                blocking = int(counts.get("blocking_count", 0))
+                errors = int(counts.get("error_count", 0))
+                warn_n = int(counts.get("warning_count", 0))
+            else:
+                blocking = errors = warn_n = 0
+            if blocking == 0 and errors == 0:
+                if warn_n == 0:
+                    visual_summary = "Visual check passed (0 blocking, 0 warnings)."
+                else:
+                    visual_summary = (
+                        f"Visual check passed with 0 blocking defects ({warn_n} non-blocking warning(s)). "
+                        "Do not burn extra re-exports or visual loops on cosmetic spacing/page-fill warnings; "
+                        "proceed to review_result/deliver_result unless a real legibility defect blocks reading."
+                    )
+            else:
+                visual_summary = (
+                    f"Visual check reported {blocking} blocking / {errors} error / {warn_n} warning finding(s); "
+                    "fix blocking legibility defects before finalizing."
+                )
             return ToolResult(tool_name=name, data={"review": report, "input_sha256": input_hashes,
                 **({'artifact_sha256': {f'{prefix}/{name}': digest for name, digest in versions.items()}}
                    if versions else {}),
                 "feedback": f"{prefix}/feedback.md",
                 "scientific_validity": "not_assessed"},
+                summary=visual_summary,
                 artifacts=[f"{prefix}/review.json", f"{prefix}/feedback.md"],
                 metadata={'output_binding': 'owner.v1'} if versions else {})
         except Exception as exc:

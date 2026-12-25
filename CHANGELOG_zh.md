@@ -20,7 +20,8 @@
 
 ### 优化
 
-- **高 DPI 图像透明传输降采样（`reviewing/visual.py`、`tools/visual.py`）**：`inspect_images` 遇到超过 419 万像素的高分辨率出版级图表时，自动在传输层使用 Lanczos 无损比例降采样送入 VLM 审图，同时保持工作区原图与 SHA-256 绑定原封不动，并在 `metadata.vlm_transport_resized` 透明披露尺寸，彻底消除因像素超限被迫写脚本重缩放的无效轮次。
+- **高 DPI 图像透明传输降采样与非阻塞收敛信号（`reviewing/visual.py`、`tools/visual.py`）**：`inspect_images` 遇到超过 419 万像素的高分辨率出版级图表时，自动在传输层使用 Lanczos 无损比例降采样送入 VLM 审图，保持工作区原图与 SHA-256 绑定不变并在 `metadata.vlm_transport_resized` 透明披露尺寸；同时在 `blocking_count == 0` 时输出确定性非阻塞收敛摘要，避免为排版微调警告反复重编 PDF。
+- **进程预算水位感知（`core/budget.py`、`tools/publication.py`）**：`budget_pacing_notice` 除监控 `llm_requests` 与 `total_tokens` 外，新增 `process_invocations` 剩余水位提醒，在剩余进程接近复合 PDF 编译门槛（4–6 次进程）时提前引导收口至 `review_result` / `deliver_result`，避免突发资源耗尽暂停。
 - **独立复核轮次封顶与脚本合并约束（`tools/inspection_messages.py`、`tools/inspection.py`）**：将独立复核的工具探索轮次明确封顶为首审 `8` 轮、增量复审 `4` 轮（由 `force_close` 强制收口并在复核系统提示前置告知），同时引导将多项数值/HTML/PDF/哈希核查合并为一个验证脚本，防止单次复核通过拆写微型脚本耗尽全任务共享请求预算。
 - **arXiv 跨实例进程级节流与 429 跨源回退提示（`literature/arxiv_client.py`）**：在进程全局强制 3.0s 最小请求间隔（跨不同 `ArxivSearchClient` 实例生效），并在 429 限流与熔断提示中明确引导切换 `openalex` / `Crossref`，减少触发限流与绕路爬虫。
 - **更清晰的出版与文献摄取工具提示（`report/export.py`、`tools/publication.py`、`research/documents/ingest.py`）**：明确缺失 Pandoc/TeX 的替代路径、直接编译 `.tex` 时省略 `layout`/`template` 的说明，以及 `find_source_passages` 误传搜索列表文件而非 `document_bundle.v1` 时的可操作指引。
