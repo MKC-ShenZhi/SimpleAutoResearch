@@ -23,9 +23,21 @@
 
 ### 修复
 
+- **PDF + HTML 双格式出版物溯源与 LaTeX→HTML 导出增强** *(经 Paratera Linux 真实端到端科研任务实测暴露并验证)*：
+  - 修复 `tools/publication.py` 中 `_bound_publication` 因 `compile_pdf` 默认 `True` 误拦 `format="html"` 导出的问题；升级 `check_report_delivery` / `check_requested_delivery` 支持同稿件当前字节的多格式联合交付校验（`['pdf', 'html']`、`['pdf', 'tex', 'html']`，含字节一致 HTML 副本与外编 `.tex` PDF）；在 `PublicationRequest` 正式开放 `theme`（`academic_paper`、`technical_report`、`engineering_rfc`、`systematic_review`）。
+  - 完善 `report/html_export.py` 的 `_latex_to_markdown_for_html`：将 `\begin{equation}` / `\begin{align}` / `\[...\]` 转为 `$$...$$` 块级公式，保护 KaTeX 数学块内 `\%` 不被误还原，正文规范化 LaTeX 引号/破折号/转义空格（`et al.\ `、`---`、`--`、`` ``...'' ``），并在 `latex_image_targets` 增加 `prefer_raster` 开关以区分 `pdflatex` 外编 PDF 溯源与 HTML 栅格嵌入。
 - **独立复审视觉核验死锁**：明确 `tools/inspection.py` 规则——核实已存在且与当前图片 SHA-256 精确绑定的独立审图记录（`feedback.md` / `review.json`）即可支撑视觉核查结论，并在 `limitations` 披露未再次直接看图，不再误判为 `unresolved` 死锁；保留纯文本终端 JSON 的严格校验契约。
 - **桌面端优雅退出顺序**：`desktop.py` 关窗时改为先断开 SSH 连接池解除阻塞再等待 worker 落盘（放宽至 8 秒），从源头避免正常关窗制造孤儿进程。
 - **工具参数容错与本地服务静默**：在 `LLMClient` 单一入口及历史读取器统一处理提供商返回的工具参数尾部多余 JSON；豁免 `*_env` 环境变量名键免受 UI 脱敏误伤；UI CSP 放行 `data:` 图片与同源 `blob:` PDF 帧；静默处理客户端主动断开导致的 `WinError 10053` / `BrokenPipeError` 刷屏日志。
+
+### 实测验证
+
+- **Paratera Linux 真实端到端科研任务验证**（`bubblewrap` 真实沙箱 + `DeepSeek-V4.1-Flash-1017` + `gpt-5.4` 真实视觉路由 + 强制独立复审）：
+  - **机器学习概率校准与标签噪声消融实验**（810 折分层 CV、2 轮视觉审图通过、12 页 `pdflatex` PDF + 955 KB `academic_paper` HTML 双格式同源交付）：**`completed`**（`78` 次请求、`5.24M` tok、`32` 项成果，独立复审通过，0 未决项）。
+  - **科学计算 Duffing ODE 排错与 4 阶收敛验证**（`--source` 只读源码挂载、定位修复 3 类物理/数值/CV 泄露缺陷、`7/7` 测试通过、实测收敛阶 `4.106`、参数精准命中真值、7 页 PDF + 797 KB HTML）：**`completed`**（`65` 次请求、`4.24M` tok、`20` 项成果，独立复审通过，0 未决项）。
+  - **跨会话成果复用与可辨识性延伸实验**（`--from-session` + `--reuse artifacts` 字节级直接复用已修复 `duffing_fit` 包、40 组噪声/时域拟合、2 轮视觉审图、`engineering_rfc` 381 KB HTML）：**`completed`**（`48` 次请求、`3.01M` tok、`17` 项成果，独立复审通过，0 未决项）。
+  - **ACM 双栏文献综述 + `.tex`→HTML 联动**（`--allow-network`、16 篇真实 arXiv 文献、7 页 `acmart` PDF 零未定义引用、3 轮视觉审图、`c0e03dce` 升级后 888 KB HTML 实测 0 公式/引号/破折号/`\ref` 残留）：诚实交付 **`partial` / `paused`**（`108` 次请求、`6.12M` tok；暴露并促成 `c0e03dce` 导出器修复；手工 `bash pdflatex` 编出的外部 PDF 未在 `run_process.inputs` 显式绑定全部依赖，严格溯源门禁如实拦截）。
+- **Paratera Linux 全量自动化回归（`c0e03dce`）**：14 套 v2.12 与基准适配套件 **`82/82` 全部通过**（`23.8s`）+ `simple_ar.app.dev_checks quick core release` **`526/526` 全部通过**（`261.7s`，1 skip）；`desktop-ui` `tsc --noEmit` 0 错误。
 
 ## 2026-12-09
 

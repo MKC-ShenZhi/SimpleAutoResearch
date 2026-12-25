@@ -23,9 +23,21 @@ See [Usage](docs/USAGE.md) for current instructions and [Showcase](docs/showcase
 
 ### Fixed
 
+- **Dual-Format PDF + HTML Publication Provenance & HTML Exporter Polish** *(surfaced and verified by live Paratera Linux E2E research runs)*:
+  - Fixed `tools/publication.py` `_bound_publication` rejecting `format="html"` exports when `compile_pdf` kept its historical `True` default; updated `check_report_delivery` and `check_requested_delivery` to validate multi-format deliveries (`['pdf', 'html']`, `['pdf', 'tex', 'html']`) per format against the exact same current manuscript version (including byte-identical HTML copies and externally compiled `.tex` PDFs); exposed `theme` (`academic_paper`, `technical_report`, `engineering_rfc`, `systematic_review`) on `PublicationRequest`.
+  - Extended `report/html_export.py` `_latex_to_markdown_for_html` to convert `\begin{equation}` / `\begin{align}` / `\[...\]` into `$$...$$` display math blocks, preserve `\%` inside KaTeX math spans, normalize LaTeX quotes/dashes/control spaces (`et al.\ `, `---`, `--`, `` ``...'' ``) outside math, and toggle `prefer_raster` in `latex_image_targets` so `pdflatex` external PDF provenance matches `.pdf` graphics while HTML embeds sibling `.png`.
 - **Independent Review Visual Deadlock**: clarified `tools/inspection.py` so verifying an existing SHA-256 hash-bound independent visual-review artifact (`feedback.md` / `review.json`) satisfies visual checks (with absence of fresh direct viewing disclosed in `limitations`) instead of deadlocking as `unresolved`; restored strict plain-text terminal JSON validation.
 - **Graceful Desktop Shutdown**: closed pooled SSH channels before joining worker threads (8s grace window) in `desktop.py` so closing the desktop window mid-command cleanly finalizes receipts instead of leaving orphaned processes.
 - **Provider Tool-Call JSON Recovery & Local HTTP Noise**: normalized trailing `Extra data` on tool-call arguments at the single `LLMClient` boundary and historical readers, exempted `*_env` variable-name keys from UI redaction, allowed `data:` images in UI CSP, and silenced benign client-abort `WinError 10053` / `BrokenPipeError` logs.
+
+### Verification
+
+- **Paratera Linux End-to-End Research Runs** (`bubblewrap` sandbox + live `DeepSeek-V4.1-Flash-1017` + live `gpt-5.4` vision route + mandatory independent review):
+  - **ML Probability Calibration & Label-Noise Ablation** (810 CV folds, 2 VLM-checked figures, 12-page `pdflatex` PDF + 955 KB `academic_paper` HTML): **`completed`** (`78` reqs, `5.24M` tok, `32` artifacts, independent review passed, `0` unresolved).
+  - **Scientific ODE Bug Diagnosis & 4th-Order RK4 Verification** (read-only `--source` mount, 3 bugs fixed, `7/7` tests, global order `4.106`, parameter recovery matching ground truth, 7-page PDF + 797 KB HTML): **`completed`** (`65` reqs, `4.24M` tok, `20` artifacts, independent review passed, `0` unresolved).
+  - **Cross-Session Artifact Reuse & Identifiability Follow-Up** (`--from-session` + `--reuse artifacts` byte-identical reuse of the repaired ODE package, 40 fits, 2 VLM checks, `engineering_rfc` 381 KB HTML): **`completed`** (`48` reqs, `3.01M` tok, `17` artifacts, independent review passed, `0` unresolved).
+  - **ACM Two-Column Literature Survey + `.tex`→HTML** (`--allow-network`, 16 arXiv records, 7-page `acmart` PDF with `0` undefined refs/cites, 3 VLM checks, 888 KB HTML verified at `0` LaTeX/math leaks after `c0e03dce`): **`partial` / `paused`** (`108` reqs, `6.12M` tok; surfaced the `.tex`→HTML edge cases fixed in `c0e03dce`; raw `bash pdflatex` external PDF requires explicit `run_process(inputs=...)` edges to satisfy strict external-PDF provenance).
+- **Automated Regression Suite on Paratera Linux (`c0e03dce`)**: `82/82` across all 14 v2.12 & benchmark-adapter test suites (`23.8s`) + `526/526` `simple_ar.app.dev_checks quick core release` (`261.7s, 1 skipped`); `desktop-ui` `tsc --noEmit` `0` errors.
 
 ## 2026-12-09
 
