@@ -29,6 +29,8 @@ from simple_ar.app.tool_contracts import (
     _REQUEST_OWNER,
     _WORKING_CONTEXT_PROTOCOLS,
 )
+from simple_ar.core.budget import budget_pacing_notice
+from simple_ar.core.payload_sanitize import parse_tool_json_object
 from simple_ar.core.working_context import RECEIPT_SUPPLY_POLICIES, history_view, input_capacity
 from simple_ar.integrations.llm import (
     LLMClient,
@@ -87,10 +89,6 @@ class _ToolMessagesMixin:
                     'is independent evidence, not formal delivery. Final acceptance remains unchanged.')
                 if (selection := getattr(self.operations, 'selection', None)) is not None and selection.policy == 'outcomes.v1':
                     exit_text = selection.closing_system
-            if closing and (scope_exit := self.operations.scope_exit_tool()) is not None:
-                exit_text = ('Return the current professional candidate and actual gaps with ' + scope_exit
-                    + ', or ask an indispensable question. Do not propose more work. This returns '
-                    'the scope to coordination; it is not independent acceptance or task delivery.')
             return self.operations.system_text() + ('\n\n'+exit_text if closing else '')
         # Do not append delegation advice to the old do-everything solver role:
         # professional owners now hold the complete investigation-to-result unit.
@@ -187,9 +185,7 @@ class _ToolMessagesMixin:
                 return False
         if not queued or len(queued) > space:
             return False
-        scope_exit = self.operations.scope_exit_tool() if self.operations is not None else None
-        exits = [self._terminal_intent(call) or scope_exit is not None and call['function']['name'] == scope_exit
-                 for call in queued]
+        exits = [self._terminal_intent(call) for call in queued]
         return exits[-1] and sum(exits) == 1
 
     def _last_available_action(self) -> bool:
@@ -218,7 +214,7 @@ class _ToolMessagesMixin:
         pay every professional call, and only real terminal output can deliver.
         """
         try:
-            arguments = json.loads(call['function']['arguments'])
+            arguments = parse_tool_json_object(call['function']['arguments'])
         except (ValueError, TypeError):
             return False
         owner = self.gateway.domain_owner(call['function']['name'])
@@ -256,7 +252,7 @@ class _ToolMessagesMixin:
                 if (self.operations.selection.policy == 'outcomes.v1'
                         and self.operations.selection.decode(raw, 'outcomes.v1').decision == 'work'):
                     error = self.operations.service_error(self.gateway.registry.get(call['function']['name']),
-                        json.loads(call['function']['arguments']), selected_work=True)
+                        parse_tool_json_object(call['function']['arguments']), selected_work=True)
                     if error:
                         raise ValueError(error)
             except (ValueError, KeyError, TypeError, OSError) as exc:
@@ -279,12 +275,10 @@ class _ToolMessagesMixin:
                 'Other selected operations keep their actual receipts; no work is replayed.')
         elif name == 'compose_document' and binding.get('document_request') is not None:
             try:
-                if binding['document_request'] not in {'work.v1', 'work.v2'}:
+                if binding['document_request'] != 'work.v2':
                     raise ValueError('Unknown saved document request contract')
                 from simple_ar.tools.writing import DocumentWorkRequest
-                request = DocumentWorkRequest.model_validate_json(call['function']['arguments'])
-                if binding['document_request'] == 'work.v1' and request.prior_result:
-                    raise ValueError('prior_result was not supplied by the historical document request contract')
+                DocumentWorkRequest.model_validate_json(call['function']['arguments'])
             except ValueError as exc:
                 error = ('Professional document requests accept an outcome, material roots, prior draft '
                     'and publication/finish options, not coordinator-selected evidence or attachments. '
@@ -296,7 +290,7 @@ class _ToolMessagesMixin:
                 error = f'Implementation work accepts an outcome and roots, not an expert input recipe. No operation executed: {exc}'
         if not error and self.operations is not None:
             try:
-                arguments = json.loads(call['function']['arguments'])
+                arguments = parse_tool_json_object(call['function']['arguments'])
                 if isinstance(arguments, dict):
                     error = self.operations.service_error(self.gateway.registry.get(name), arguments)
             except (ValueError, TypeError):
@@ -384,7 +378,7 @@ class _ToolMessagesMixin:
             for item in turn['tools']:
                 call, result = calls[item['id']], observations[item['id']]
                 try:
-                    arguments = json.loads(call['function']['arguments'])
+                    arguments = parse_tool_json_object(call['function']['arguments'])
                 except (ValueError, TypeError):
                     arguments = {}
                 if not isinstance(arguments, dict):
@@ -436,12 +430,25 @@ class _ToolMessagesMixin:
             # Replacing write payloads with markers caused a real model to
             # copy the marker back into executable source.
             block.append(reply)
+            from simple_ar.core.payload_sanitize import (
+                fold_warm_observation,
+                hot_observation_turns,
+                warm_text_char_limit,
+            )
+            ctx_tokens = getattr(getattr(client, '_settings', None), 'context_input_tokens', None)
+            hot_turns = hot_observation_turns(ctx_tokens)
+            warm_limit = warm_text_char_limit(ctx_tokens)
+            total_turns = len(self.state['turns'])
+            is_warm_turn = len(blocks) < max(0, total_turns - hot_turns)
             for observation, outcome in zip(turn["tools"], outcomes):
                 # Directory tables and explicit copy-inventory previews reduce
                 # repeated metadata; raw receipts and source text are unchanged.
+                rec_path = 'records/' + observation['result'].removeprefix('attempts/')
                 view = workspace_observation_view(observations[observation["id"]],
-                    record='records/' + observation['result'].removeprefix('attempts/'),
+                    record=rec_path,
                     directory_path=outcome.get('arguments', {}).get('path'))
+                if is_warm_turn and view.get('status') == 'ok':
+                    view = fold_warm_observation(view, record=rec_path, max_text_chars=warm_limit)
                 if outcome['tool'] == 'read_file' and view.get('status') == 'ok' and (view.get('data') or {}).get('text'):
                     view = {**view, 'data': {key: value for key, value in view['data'].items() if key != 'text'} | {
                         'text_supply': 'Current bytes/ranges are in retained_text_windows or work_inputs; '
@@ -984,7 +991,7 @@ class _ToolMessagesMixin:
             decision_views = {}
         working_mode = config.get('context_protocol') in _WORKING_CONTEXT_PROTOCOLS
         receipt_supply = config.get('native_supply_policy') in RECEIPT_SUPPLY_POLICIES
-        operation_history = [] if config.get('context_protocol') in {'working.v3', 'working.v4'} else None
+        operation_history = [] if config.get('context_protocol') == 'working.v4' else None
         declared = config.get('input_contract') == _DECLARED_INPUTS
         client = client or self._client(purpose=self._coordinator_purpose(decision_views=decision_views))
         focus = self._work_focus(decision_views=decision_views)
@@ -1035,6 +1042,10 @@ class _ToolMessagesMixin:
                 'scope': 'Original historical observations in native messages, not current file state or verified facts. '
                     'No read text or write payload is replaced. Archived text is not supplied; use read_history for original receipts.'},
         }
+        if not closing:
+            pacing_notice = budget_pacing_notice(self.ledger)
+            if pacing_notice is not None:
+                context['resources']['pacing_notice'] = pacing_notice
         files = {alias: path.name for alias, path in self.workspace.mounts.items() if path.is_file()}
         if files:
             context['file_mounts'] = {'paths': files,
@@ -1192,7 +1203,7 @@ class _ToolMessagesMixin:
                     result.get('status'), error, result.get('artifacts', []), presented.get('outcome')])
                 if call['function']['name'] == 'write_file':
                     try:
-                        arguments = json.loads(call['function']['arguments'])
+                        arguments = parse_tool_json_object(call['function']['arguments'])
                     except (ValueError, TypeError):
                         arguments = {}
                     text = arguments.get('content') if isinstance(arguments, dict) else None
@@ -1206,7 +1217,7 @@ class _ToolMessagesMixin:
                             working_rows.append({**supplied[-1], 'text':text,
                                 **({'kind': 'authored_text', 'size_bytes': len(text.encode('utf-8')),
                                     'offset_bytes': 0, 'next_offset_bytes': len(text.encode('utf-8'))}
-                                   if config.get('work_lifecycle') in {'integrated.v2', 'integrated.v3'} else {}),
+                                   if config.get('work_lifecycle') == 'integrated.v3' else {}),
                                 **{key:data[key] for key in ('absolute_path','sha256') if key in data}})
                             if receipt_supply and turn.get('origin') != 'professional':
                                 native_observations.append({key: value for key, value in working_rows[-1].items() if key != 'text'})
@@ -1301,7 +1312,7 @@ class _ToolMessagesMixin:
                             'tool': source_tool, 'role': 'historical_observation',
                             **({'kind': 'source_text', 'call_id': call_id,
                                 **({'size_bytes': row['size_bytes']} if 'size_bytes' in row else {})}
-                               if config.get('work_lifecycle') in {'integrated.v2', 'integrated.v3'} else {}),
+                               if config.get('work_lifecycle') == 'integrated.v3' else {}),
                             **({'path': indexed['arguments']['path']}
                                 if 'path' in indexed['arguments'] and field == 'data.text' else {}),
                             **{key: row[key] for key in ('path', 'absolute_path', 'sha256', 'offset_bytes',
@@ -1559,18 +1570,18 @@ class _ToolMessagesMixin:
                 system_text=prefix[0]['content'],base_context=context,
                 turn_blocks=[block if position>=boundary else [] for position,block in enumerate(blocks)],
                 observations=working_rows, schema_tokens=schema_cost,context_token_target=target,
-                steady_working_target=(min(target, max(36000, target // 3))
+                steady_working_target=(min(target, max(48000, (target * 3) // 5))
                     if config.get('context_checkpoint_policy') == 'economic.v3' else None),
                 native_observations=native_observations if receipt_supply else None,
-                preserve_material_observations=config.get('work_lifecycle') == 'integrated.v1',
-                working_set_policy=(config.get('working_set_policy', 'recent.v2')
-                    if config.get('work_lifecycle') in {'integrated.v2', 'integrated.v3'} else None),
+                preserve_material_observations=False,
+                working_set_policy=(config.get('working_set_policy', 'recent.v6')
+                    if config.get('work_lifecycle') == 'integrated.v3' else None),
                 estimate_tokens=estimate_tokens,work_notes=work_notes,
                 require_work_notes=config.get('memory_protocol') == 'journal.v1',
                 fit_work_notes=config.get('memory_protocol') == 'journal.v1',
-                economical_checkpoint=config.get('context_checkpoint_policy') in {'economic.v1', 'economic.v2', 'economic.v3'},
+                economical_checkpoint=config.get('context_checkpoint_policy') == 'economic.v3',
                 economical_after_turn=memory.get('attempted_through_turn', 0),
-                sparse_handoffs=config.get('context_checkpoint_policy') in {'economic.v2', 'economic.v3'},
+                sparse_handoffs=config.get('context_checkpoint_policy') == 'economic.v3',
                 summarized_through_turn=memory['through_turn'],
                 selected_records=selected_records, priority_source_paths=priority_sources,
                 current_artifacts=sorted(current_artifacts), version_resolver=version,

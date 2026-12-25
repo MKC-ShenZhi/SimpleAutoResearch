@@ -32,8 +32,8 @@ _SHARED_OWNERS = 'owners.v2'
 _ADOPTING_OWNERS = 'owners.v3'
 _REQUEST_OWNER = 'requests.v1'
 _DECLARED_INPUTS = 'declared_inputs.v1'
-_WORKING_CONTEXT_PROTOCOLS = {'working.v1', 'working.v2', 'working.v3', 'working.v4'}
-_REFERENCED_CONTEXT_PROTOCOLS = {'working.v2', 'working.v3', 'working.v4'}
+_WORKING_CONTEXT_PROTOCOLS = {'working.v4'}
+_REFERENCED_CONTEXT_PROTOCOLS = {'working.v4'}
 _CONVERSATION_CONTEXT_PROTOCOLS = {'conversation.v1', *_WORKING_CONTEXT_PROTOCOLS}
 _CONTEXT_PROTOCOLS = {None, *_CONVERSATION_CONTEXT_PROTOCOLS}
 
@@ -404,7 +404,7 @@ def _review_requirement(config: dict[str, Any], required: bool) -> dict[str, Any
     if type(required) is not bool:
         raise ValueError('Independent review selection must be a boolean')
     if required and (config.get('model') is None or config.get('control_protocol') != 'operations.v1'
-            or config.get('delivery_review_protocol') not in {'task.v3', 'task.v4', 'task.v5'}):
+            or config.get('delivery_review_protocol') != 'task.v5'):
         raise ValueError('This task needs a model and shared delivery review to require an independent review')
     updated = {**config, 'independent_review_required': required}
     selection = updated.get('delivery_review_selection')

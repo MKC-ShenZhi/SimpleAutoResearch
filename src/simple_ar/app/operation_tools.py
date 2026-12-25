@@ -23,15 +23,8 @@ from simple_ar.app.professional_conversation import RETAINED_PROFESSIONAL_CONTRA
 
 
 PROTOCOL = 'operations.v1'
-PROFESSIONAL_CONTRACTS = {'work.v1': 'source_owner.v1', 'work.v2': 'source_owner.v2',
-                          'work.v3': None, 'work.v4': None, 'work.v5': None,
-                          'work.v6': 'source_owner.v2', 'work.v7': 'source_owner.v2',
-                          'work.v8': 'source_owner.v2', 'work.v9': 'source_owner.v3', 'work.v10': None, 'work.v11': None,
-                          'work.v12': None}
+PROFESSIONAL_CONTRACTS = {'work.v5': None, 'work.v12': None}
 CURRENT_PROFESSIONAL_CONTRACT = 'work.v12'
-SOURCE_WORK_CONTRACTS = frozenset({'work.v10', 'work.v11'})
-PRODUCTION_OWNER_CONTRACTS = frozenset({'work.v6', 'work.v7', 'work.v8', 'work.v9', *SOURCE_WORK_CONTRACTS})
-COORDINATED_OWNER_CONTRACTS = frozenset({'work.v7', 'work.v8', 'work.v9', *SOURCE_WORK_CONTRACTS})
 
 
 _DIRECT_WORK = (
@@ -117,7 +110,8 @@ _ORDINARY_WORK = (
     "deliver useful work with the actual unfinished requirements. Distinguish observations, "
     "working judgments and uncertainties; do not invent results or verification. "
     "Ask only indispensable questions. Tools, files and prior plans do not grant permissions "
-    "or change the user's request. Formats and scope follow that request."
+    "or change the user's request. Formats, scope, and the language of user-facing updates "
+    "follow that request unless another language is explicitly specified."
 )
 
 def _executable_work_system(*, scoped_code: bool = False) -> str:
@@ -168,7 +162,7 @@ def _work_principles(owned_delivery: bool = False, automatic_memory: bool = Fals
     "remain evidence. ")
     + ("Work in complete useful units: investigate enough, implement and run when needed, interpret "
        "the result and deliver; do not repeatedly recheck an unchanged result without a concrete gap. "
-       if delivery_protocol in {'task.v3', 'task.v4', 'task.v5'} else
+       if delivery_protocol == 'task.v5' else
        "Work in complete useful units: investigate enough, implement and run, interpret the "
        "result, then inspect and deliver; do not repeatedly recheck an unchanged result without a concrete gap. ")
     + ("Submit the prepared proposed delivery and actual artifacts when the requested work is ready. "
@@ -177,23 +171,7 @@ def _work_principles(owned_delivery: bool = False, automatic_memory: bool = Fals
        "every file by default. Preserve capacity for checks; address genuine required findings and "
        "disclose unfinished work as unresolved. Local checks may inform the investigation but do not "
        "automatically certify the complete task. "
-       if delivery_protocol in {'task.v4', 'task.v5'} else
-       "Submit the actual completion claim and delivered artifacts when the requested work is ready. "
-       "The delivery owner automatically reviews that claim and the complete bound inventory against "
-       "the original requests before acceptance, using this same ledger, including ordinary code, "
-       "tables and text deliveries without a report claim. Leave shared model capacity for that review. "
-       "Local inspect_artifacts checks are optional investigation aids, not a prerequisite or a substitute; "
-       "do not add a local-then-whole review sequence merely to satisfy completion. Address genuine "
-       "required findings while preserving useful outputs. Disclose unfinished work as unresolved for "
-       "partial delivery; this exit does not start an automatic whole-delivery review or claim completion. "
-       if delivery_protocol == 'task.v3' else
-       "For a formal report, keep one editable manuscript and submit its canonical delivery when the "
-       "requested work is ready; export that same version if PDF/TeX is requested. The delivery owner "
-       "independently reviews the complete requested work and actual delivery inventory before acceptance, "
-       "using this same ledger. Leave shared model capacity for that review. Local inspect_artifacts "
-       "checks are optional aids and cannot substitute for it; do not add a separate review merely to "
-       "satisfy a completion gate. Address genuine required findings, preserving useful outputs. "
-       if owned_delivery else
+       if delivery_protocol == 'task.v5' else
        "For a formal report, keep one editable manuscript, independently inspect it against actual original "
        "evidence using inspect_artifacts, and export that same version if PDF/TeX is requested. Check the "
        "claims and methods, not only agreement between generated text and generated tables. A narrow "
@@ -201,7 +179,7 @@ def _work_principles(owned_delivery: bool = False, automatic_memory: bool = Fals
     + ("For a formal report claim, identify the editable manuscript and requested formats; existing "
        "report and publication rules still apply. Authorized scripts may produce PDF artifacts; "
        "a PDF suffix alone does not make an artifact a formal report. "
-       if delivery_protocol in {'task.v3', 'task.v4', 'task.v5'} else
+       if delivery_protocol == 'task.v5' else
        "A canonical report claim identifies the inspected manuscript and requested formats in the delivery. ")
     + "Fix actual required findings; "
     "a process exit code or files existing is not a scientific or visual certificate. Use image inspection "
@@ -296,7 +274,7 @@ class OperationTools:
         self.root, self.config = root, config
         # Compatibility is selected once from the loaded contract, not exposed
         # as a model option or inferred from report status, paths or contents.
-        legacy_report_status = config.get('delivery_review_protocol') not in {'task.v4', 'task.v5'}
+        legacy_report_status = config.get('delivery_review_protocol') != 'task.v5'
         self.professional = config.get('professional_operations') in PROFESSIONAL_CONTRACTS
         self.observations = observations
         self.user_requests = user_requests
@@ -320,7 +298,7 @@ class OperationTools:
             sandbox_execution=config.get('sandbox_execution', False)), self.publication,
             request_visible=config.get('professional_operations') in RETAINED_PROFESSIONAL_CONTRACTS)
         self.inspection = InspectionToolGateway(root, self.workspace,
-            client_factory=lambda identity:client_factory(identity, 'writing'),
+            client_factory=lambda identity:client_factory(identity, 'review'),
             protocol=config.get('inspection_protocol'),
             context_authority=config.get('context_authority'),
             coverage_policy=config.get('inspection_coverage_policy'),
@@ -331,7 +309,7 @@ class OperationTools:
                     and config.get('inspection_protocol') == 'subjects.v3' else None),
             work_method=config.get('work_method'),
             work_lifecycle=config.get('work_lifecycle'),
-            working_set_policy=('recent.v4' if config.get('working_set_policy') in {'recent.v4', 'recent.v5', 'recent.v6'} else None),
+            working_set_policy=('recent.v4' if config.get('working_set_policy') in {'recent.v4', 'recent.v6'} else None),
             material_policy=config.get('inspection_material_policy'),
             native_history_policy=config.get('native_history_policy'),
             material_observations=material_observations,
@@ -349,14 +327,14 @@ class OperationTools:
             coverage_policy=config.get('inspection_coverage_policy')),
             self.inspection)
         self.delivery_review = None
-        if config.get('delivery_review_protocol') in {'task.v1', 'task.v2', 'task.v3', 'task.v4', 'task.v5'}:
+        if config.get('delivery_review_protocol') == 'task.v5':
             from simple_ar.tools.delivery_review import DeliveryReview
             self.delivery_review = DeliveryReview(workspace=self.workspace, inspector=self.inspection,
                 observations=observations,
                 protocol=config['delivery_review_protocol'],
                 track_findings=config.get('inspection_finding_policy') == 'linked.v1',
                 supply_work_feedback=self.professional,
-                compact_work_feedback=config.get('working_set_policy') in {'recent.v5', 'recent.v6'})
+                compact_work_feedback=config.get('working_set_policy') == 'recent.v6')
         feedback_owner = None
         if self.professional:
             # One owner supplies both revision guidance and delivery concerns.
@@ -366,7 +344,7 @@ class OperationTools:
                 from simple_ar.tools.delivery_review import DeliveryReview
                 feedback_owner = DeliveryReview(workspace=self.workspace, inspector=self.inspection,
                     observations=observations, include_package_feedback=False,
-                    compact_work_feedback=config.get('working_set_policy') in {'recent.v5', 'recent.v6'})
+                    compact_work_feedback=config.get('working_set_policy') == 'recent.v6')
             else:
                 feedback_owner = self.delivery_review
         self.registry.register_package(analysis_tool_specs(),
@@ -377,69 +355,25 @@ class OperationTools:
         if preparation not in {None,'prepared.v1','prepared.v2','prepared.v3'}:
             raise ValueError('Unsupported source generation protocol')
         exact = config.get('code_task') is not None
-        self.shared_native = config.get('professional_operations') in RETAINED_PROFESSIONAL_CONTRACTS | {'work.v3', 'work.v4'} and not exact
+        self.shared_native = config.get('professional_operations') in RETAINED_PROFESSIONAL_CONTRACTS and not exact
         if self.shared_native and preparation is not None:
             raise ValueError('Shared native professional work cannot acquire a historical preparation controller')
         self.methods = self.work = None
-        if self.shared_native and config.get('professional_operations') == 'work.v3':
-            from simple_ar.tools.professional_method import ProfessionalMethodTools, professional_method_specs
-            self.methods = ProfessionalMethodTools(workspace=self.workspace, observations=observations,
-                user_requests=user_requests, work_context=work_context)
-            self.registry.register_package(professional_method_specs(), self.methods, request_visible=True)
-        elif self.shared_native and config.get('professional_operations') in {'work.v4', *SOURCE_WORK_CONTRACTS}:
-            from simple_ar.tools.professional_work import ProfessionalWorkTools, professional_work_specs, source_work_specs
-            self.work = self.methods = ProfessionalWorkTools(root=root, workspace=self.workspace,
-                observations=observations, user_requests=user_requests, work_context=work_context,
-                material_observations=material_observations,
-                route_validator=native_route_validator,
-                source_work=config.get('professional_operations') in SOURCE_WORK_CONTRACTS,
-                batch_transition=config.get('professional_operations') == 'work.v11')
-            self.registry.register_package(source_work_specs(batch_transition=config.get('professional_operations') == 'work.v11')
-                if self.work.source_work else professional_work_specs(),
-                self.work, request_visible=True)
         professional = self.professional
-        source_owner = (PROFESSIONAL_CONTRACTS[config['professional_operations']]
-            if professional and not exact and preparation is None else None)
         self.system = (_SOURCE_COORDINATION
-            if source_owner or not exact and preparation in {'prepared.v2','prepared.v3'} else _DIRECT_WORK) + _work_principles(
+            if not exact and preparation in {'prepared.v2','prepared.v3'} else _DIRECT_WORK) + _work_principles(
                 self.delivery_review is not None, config.get('memory_protocol') == 'journal.v1',
                 delivery_protocol=self.delivery_review.protocol if self.delivery_review is not None else None)
-        if config.get('professional_operations') in COORDINATED_OWNER_CONTRACTS:
-            self.system = (_result_coordination_start(flexible=config.get('document_context_policy') == 'working.v4')
-                + ('' if config.get('professional_operations') in SOURCE_WORK_CONTRACTS else
-                   'Use execute_implementation for a registered execution proposal after ordinary exact approval. ')
-                + _result_coordination_end(bind_draft=config.get('document_context_policy') == 'working.v4')
-                + _work_principles(self.delivery_review is not None,
-                config.get('memory_protocol') == 'journal.v1',
-                delivery_protocol=self.delivery_review.protocol if self.delivery_review is not None else None))
-            if config.get('professional_operations') in {'work.v8', 'work.v9', *SOURCE_WORK_CONTRACTS}:
-                self.system += (' Independent acceptance belongs to deliver_result and its inspection owner, '
-                    'not a separate local audit scheduled by coordination. Producers investigate the originals '
-                    'and create the requested work; analysis and authorized execution can establish necessary '
-                    'facts. Submit the actual useful candidate for independent checking, and send bound required '
-                    'findings back to its producer. A review requested by the user is itself work to produce, '
-                    'not authority to certify every claim in historical drafts or to add new obligations.')
-        if config.get('professional_operations') in SOURCE_WORK_CONTRACTS:
-            self.system += (" Source work runs directly in this task's shared queue after "
-                'prepare_implementation accepts its goal. Its code decisions can read, copy, edit '
-                'and propose approved run_process commands, then return actual files and interpretation '
-                'with return_source_work. Do not rebuild that work as a coordinator-run audit project. '
-                'Choose necessary work from the original user requirements; derived packaging and '
-                'checking recipes remain working choices rather than new acceptance conditions.')
-        if config.get('work_method') == 'goal.v1':
-            self.system = _goal_work_system(candidate=False, recent=False)
-        elif config.get('work_method') in EXECUTABLE_WORK_METHODS and config.get('professional_operations') not in PRODUCTION_OWNER_CONTRACTS:
+        if config.get('work_method') in EXECUTABLE_WORK_METHODS:
             self.system = _executable_work_system(scoped_code=config.get('code_work_policy') == 'shared.v2')
-        if exact or (preparation is not None or source_owner) and config['model'] is not None:
+        if exact or preparation is not None and config['model'] is not None:
             from simple_ar.tools.implementation import ImplementationToolGateway, implementation_tool_specs
             self.implementation = ImplementationToolGateway(root,self.workspace,ledger,config['model'],session_id,
                 client_factory=lambda identity:client_factory(identity,'code'), exact=config.get('code_task'),
-                preparation_only=not exact and source_owner != 'source_owner.v3',
-                source_owner_contract=source_owner,
+                preparation_only=not exact,
                 input_contract='bounded_inputs.v2' if not exact and preparation in {'prepared.v2','prepared.v3'} else None,
                 source_edit_contract='bound_content.v1' if not exact and preparation == 'prepared.v3' else None,
-                decision_protocol=('native.v1' if config.get('professional_operations') in PRODUCTION_OWNER_CONTRACTS
-                    else config.get('source_decision_protocol')) if not exact else None,
+                decision_protocol=config.get('source_decision_protocol') if not exact else None,
                 execution_observations=execution_observations if not exact else None,
                 work_context=work_context if not exact or config.get('code_work_policy') in {'shared.v1', 'shared.v2'} else None,
                 code_work_policy=config.get('code_work_policy') if exact else None,
@@ -460,27 +394,17 @@ class OperationTools:
                 candidate_outputs=(lambda record:self.scientific.candidate_outputs(record) if self.scientific else {})
                     if exact else None)
             self.registry.register_package(implementation_tool_specs(exact=exact,preparation_only=not exact,
-                source_owner_contract=source_owner, sandboxed_execution=self.implementation.sandboxed_execution,
+                sandboxed_execution=self.implementation.sandboxed_execution,
                 defer_code_review=self.implementation.defer_code_review,
                 defer_greenfield_review=self.implementation.defer_greenfield_review),
                 self.implementation,request_visible=True)
-            if source_owner == 'source_owner.v3':
-                # The common queue invokes this primitive for the admitted source
-                # unit. Coordination cannot start another local review loop.
-                self.registry.register_package([spec for spec in implementation_tool_specs()
-                    if spec.name == 'investigate_implementation'], self.implementation, request_visible=False)
-                self.system += (' Source work includes its proposed approved execution and interpretation '
-                    'through the same action queue. Use execution_requested=false for source-only work. '
-                    'The returned findings describe this unit, not independent acceptance of the task. '
-                    'Reuse the candidate and findings for document work or delivery; do not rebuild '
-                    'the unit as a separate coordinator-run verification project.')
         self.document = None
         if (config['model'] is not None and (
-                professional and (config.get('professional_operations') in PRODUCTION_OWNER_CONTRACTS | {'work.v1', 'work.v2', 'work.v12'}
+                professional and (config.get('professional_operations') == 'work.v12'
                     or config.get('code_work_policy') in {'shared.v1', 'shared.v2'}
-                    or config.get('document_context_policy') in {'working.v2', 'working.v3', 'working.v4'}
+                    or config.get('document_context_policy') == 'working.v4'
                        and config.get('report_requirement') is not None)
-                or config.get('document_context_policy') in {'working.v3', 'working.v4'}
+                or config.get('document_context_policy') == 'working.v4'
                    and config.get('report_requirement') is not None)):
             from simple_ar.tools.document_work import DocumentWorkToolGateway, document_work_tool_specs
             if config.get('document_context_policy') == 'working.v4' and work_context is not None:
@@ -488,7 +412,7 @@ class OperationTools:
                     return work_context(targets, include_retained_delivery=True)
             else:
                 document_context = work_context
-            if config.get('document_context_policy') in {'working.v2', 'working.v3', 'working.v4'} and config.get('report_requirement') is not None:
+            if config.get('document_context_policy') == 'working.v4' and config.get('report_requirement') is not None:
                 from simple_ar.report.requirements import working_report_requirement
                 base_document_context = document_context
                 def document_context(targets):
@@ -502,7 +426,7 @@ class OperationTools:
                     if alias not in {'workspace', 'records'}], sources=self.sources,
                 context_policy=config.get('document_context_policy'),
                 report_requirement=(config.get('report_requirement')
-                    if config.get('document_context_policy') in {'working.v3', 'working.v4'} else None))
+                    if config.get('document_context_policy') == 'working.v4' else None))
             self.registry.register_package(document_work_tool_specs(
                 bind_current=config.get('document_context_policy') == 'working.v4'), self.document, request_visible=True)
             self.system += (' For coherent manuscript drafting or substantive document revision, work_document '
@@ -563,7 +487,7 @@ class OperationTools:
         self.inspection.operation_specs = lambda: [spec for spec in self.registry.list_specs()
             if spec.name in SHARED_INSPECTION_OPERATIONS
                 and (spec.domain == 'workspace' or spec.name == 'inspect_images')
-                and (spec.name != 'copy_project' or config.get('professional_operations') in {'work.v11', 'work.v12'})
+                and (spec.name != 'copy_project' or config.get('professional_operations') == 'work.v12')
                 and self.gateway.policy.is_allowed(spec)[0]]
         self.inspection.operation_call = lambda name, arguments, identity: self.gateway.call(
             ToolCall(tool_name=name, arguments=arguments, trace_id=identity))
@@ -584,10 +508,7 @@ class OperationTools:
         guidance = (' For a completed delivery, set independent_review=false only when the request and result '
             'do not need independent review. Keep independent review when the user requests it or the result needs a separate '
             'assessment. Omit the field to use the default review; this choice cannot waive an unresolved finding.')
-        if self.config.get('delivery_review_selection') == 'model.v2':
-            guidance += (' A selected delivery-scope review remains part of this request; '
-                'candidate-scope investigations do not require a final review.')
-        elif self.config.get('delivery_review_selection') == 'model.v3':
+        if self.config.get('delivery_review_selection') == 'model.v3':
             guidance += ' A selected delivery-scope review remains associated with that work.'
         return guidance
 
@@ -603,11 +524,11 @@ class OperationTools:
         if self.config.get('work_lifecycle') in INTEGRATED_WORK_LIFECYCLES:
             if (self.config.get('work_lifecycle') == 'integrated.v3'
                     and self.config.get('candidate_review_protocol') == 'candidate.v1'
-                    and self.config.get('working_set_policy') in {'recent.v4', 'recent.v5', 'recent.v6'}
+                    and self.config.get('working_set_policy') in {'recent.v4', 'recent.v6'}
                     and self.config.get('candidate_handoff_policy') is None):
                 return _ORDINARY_WORK + self._review_guidance()
             instructions = _goal_work_system(candidate=self.config.get('candidate_review_protocol') == 'candidate.v1',
-                recent=self.config.get('working_set_policy') in {'recent.v3', 'recent.v4', 'recent.v5', 'recent.v6'})
+                recent=self.config.get('working_set_policy') in {'recent.v4', 'recent.v6'})
             return (instructions + (self.methods.instructions()
                 if self.methods is not None and not getattr(self.methods, 'source_work', False) else '')
                 + (self._review_guidance() if self.config.get('delivery_review_selection') == 'model.v3' else ''))
@@ -635,45 +556,11 @@ class OperationTools:
 
     def coordinator_eligible(self, spec: CommonToolSpec) -> bool:
         """Consumer role, not authorization; callers and inspectors keep primitives."""
-        return self._coordinator_eligible(spec, self._source_scope())
-
-    def _source_scope(self) -> dict | None:
-        return (self.work.selected() if self.config.get('professional_operations') in SOURCE_WORK_CONTRACTS
-                and self.work is not None else None)
-
-    def scope_exit_tool(self) -> str | None:
-        return (self.work.return_tool if self.config.get('professional_operations') == 'work.v11'
-                and self._source_scope() is not None else None)
-
-    def _coordinator_eligible(self, spec: CommonToolSpec, scope: dict | None) -> bool:
         if self.config.get('work_selection_policy') in DIRECT_NATIVE_SELECTION_POLICIES and spec.name == 'update_work_plan':
             return False  # New work uses its actual unit and journal, not the saved agenda controller.
-        contract = self.config.get('professional_operations')
-        if contract in SOURCE_WORK_CONTRACTS:
-            if scope is not None:
-                if spec.name in {'read_history', 'load_tools'}:
-                    return True  # Shared journal/discovery services do not transfer task control.
-                if spec.name == self.work.return_tool:
-                    return True
-                if spec.name in {self.work.entry_tool, 'deliver_result', 'review_result'}:
-                    return False
-                if spec.permission_level == 'execution' and not scope['data']['execution_requested']:
-                    return False
-                if contract == 'work.v11':
-                    if spec.domain in {'coordination', 'professional_work', 'inspection'}:
-                        return False
-                    return (spec.completion is not None and spec.completion.kind == 'question'
-                        or spec.service_parameters_schema() is not None)
-                return (spec.domain in {'workspace', 'sources', 'analysis', 'scientific'}
-                    or spec.domain.startswith('extension:'))
-            if spec.name == self.work.return_tool:
-                return False
-        if contract in {'work.v8', 'work.v9', 'work.v12', *SOURCE_WORK_CONTRACTS} and spec.domain == 'inspection':
+        if self.config.get('professional_operations') == 'work.v12' and spec.domain == 'inspection':
             return False  # Delivery owns independent acceptance; the explicit API remains registered.
-        if contract == 'work.v9' and spec.name == 'investigate_implementation':
-            return False  # An admitted source unit owns its post-execution interpretation.
-        return (contract not in COORDINATED_OWNER_CONTRACTS
-            or spec.domain != 'workspace' or spec.name in {'list_directory', 'ask_user', 'deliver_result'})
+        return True
 
     def direct_completion_allowed(self, spec: CommonToolSpec) -> bool:
         """Whether this task's direct work may explicitly finish via the tool."""
@@ -699,15 +586,6 @@ class OperationTools:
                     row['function']['parameters'] = schema
                     result.append(row)
             return result
-        if self.config.get('professional_operations') != 'work.v11' or self._source_scope() is None:
-            return schemas
-        for row in schemas:
-            spec = self.registry.get(row['function']['name'])
-            if spec.completion is not None and spec.completion.field:
-                schema = spec.service_parameters_schema()
-                if schema is None:
-                    raise ValueError('Task completion is not separable from this operation')
-                row['function']['parameters'] = schema
         return schemas
 
     def service_error(self, spec: CommonToolSpec, arguments: dict, *, selected_work: bool = False) -> str:
@@ -720,12 +598,6 @@ class OperationTools:
             if (spec.service_parameters_schema() is None
                     or arguments.get(completion.field) is not None):
                 return 'Selected work is a service operation; submit the current claim with an explicit review or delivery decision.'
-        if (self.config.get('professional_operations') == 'work.v11'
-                and spec.completion is not None and spec.completion.kind != 'question'
-                and self._source_scope() is not None):
-            completion = spec.completion
-            if not completion.field or arguments.get(completion.field) is not None:
-                return 'Return professional work before requesting task review or delivery; service operations cannot finish this scope.'
         return ''
 
     def selected_work_service(self, call: dict, turn: dict, store: Any, requests: list[str]) -> bool:
@@ -763,9 +635,6 @@ class OperationTools:
 
     def presentation(self, selected: set[str], mode: str):
         active, catalog = set(), {}
-        # One role observation per directory, never one history replay per tool.
-        # Execution admission still reads the current role independently.
-        scope = self._source_scope()
         # Explicit frozen work keeps the operations required by its domain owner.
         executable = (self.config.get('work_method') in EXECUTABLE_WORK_METHODS and not any(
             self.config.get(key) for key in
@@ -773,7 +642,7 @@ class OperationTools:
         for spec in self.registry.list_specs():
             if not self.gateway.policy.is_allowed(spec)[0]:
                 continue
-            if not self._coordinator_eligible(spec, scope):
+            if not self.coordinator_eligible(spec):
                 continue
             # Saved preparation contracts keep their original presentation.
             # Ordinary source work is owned by these common workspace tools.
@@ -787,12 +656,6 @@ class OperationTools:
                 deferred = (not self.registry.request_visible(spec.name)
                     or executable and mode == 'on_demand' and spec.name == 'review_result'
                     and self.config.get('work_lifecycle') not in INTEGRATED_WORK_LIFECYCLES)
-            if (self.config.get('professional_operations') == 'work.v6'
-                    and spec.domain == 'workspace' and spec.name not in {'ask_user', 'deliver_result'}):
-                # Ordinary intake offers outcome-producing owners. Primitives
-                # remain explicitly loadable and available to independent
-                # investigation; this changes ownership, never permissions.
-                deferred = True
             if mode == 'full' or not deferred or spec.name in selected:
                 active.add(spec.name)
             else:

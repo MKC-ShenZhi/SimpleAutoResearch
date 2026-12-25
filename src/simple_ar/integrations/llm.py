@@ -651,12 +651,30 @@ class LLMClient:
         if _finish_reason_from_response(response) in {'length','incomplete','failed','cancelled'}:
             raise LLMResponseError('Native tool response was incomplete; no calls were executed',
                                    correction_allowed=False, finish_reason=_finish_reason_from_response(response))
+        from simple_ar.core.payload_sanitize import normalize_tool_call_arguments
+
+        def _clean_calls(raw_calls: Any) -> Any:
+            if not isinstance(raw_calls, list):
+                return raw_calls
+            cleaned = []
+            for item in raw_calls:
+                if isinstance(item, dict) and isinstance(item.get('function'), dict):
+                    fn = item['function']
+                    args = fn.get('arguments')
+                    norm = normalize_tool_call_arguments(args)
+                    if norm is not args:
+                        item = {**item, 'function': {**fn, 'arguments': norm}}
+                cleaned.append(item)
+            return cleaned
+
         choices = _get_value(response,'choices')
         if isinstance(choices,list) and choices:
             message = _get_value(choices[0],'message')
             dump = getattr(message,'model_dump',None)
             message = dump(exclude_none=True) if callable(dump) else message
             if isinstance(message,dict) and (message.get('content') or message.get('tool_calls')):
+                if 'tool_calls' in message:
+                    message = {**message, 'tool_calls': _clean_calls(message['tool_calls'])}
                 return {**message,'role':'assistant'}
         items = _get_value(response,'output') or []
         items = [item.model_dump(exclude_none=True) if callable(getattr(item,'model_dump',None))
@@ -664,7 +682,7 @@ class LLMClient:
         if any(not isinstance(item,dict) for item in items):
             raise LLMResponseError('Native Responses output items are malformed',correction_allowed=False)
         calls = [{'id':item['call_id'],'type':'function','function':{
-            'name':item['name'],'arguments':item['arguments']}}
+            'name':item['name'],'arguments':normalize_tool_call_arguments(item['arguments'])}}
             for item in items if item.get('type')=='function_call']
         content = _content_from_response(response).strip()
         if not (calls or content):
@@ -904,6 +922,11 @@ class LLMClient:
             writing = catalog.profiles[writing_name]
             binding["writing_route"] = {"profile": writing_name, "connection": writing.model_dump(
                 mode="json", exclude={"proxy_env"} | ({"http2"} if not writing.http2 else set()))}
+        review_name = catalog.routes.get("review")
+        if review_name:
+            review = catalog.profiles[review_name]
+            binding["review_route"] = {"profile": review_name, "connection": review.model_dump(
+                mode="json", exclude={"proxy_env"} | ({"http2"} if not review.http2 else set()))}
         return binding
 
     @classmethod
@@ -939,6 +962,9 @@ class LLMClient:
                     selector = f"profile:{client._profile_name}"
                 if selector is None and purpose == "writing" and "writing" not in client._model_catalog.routes:
                     selector = f"profile:{client._profile_name}"
+                if selector is None and purpose == "review" and "review" not in client._model_catalog.routes:
+                    selector = ("route:writing" if "writing" in client._model_catalog.routes
+                                else f"profile:{client._profile_name}")
                 name, profile = client._model_catalog.select(selector, purpose=purpose)
                 settings = LLMSettings(**profile.text_settings())
             except ModelConfigError as exc:
@@ -1181,7 +1207,12 @@ class LLMClient:
                 self._budget_ledger.settle(reservation_id,
                     {'llm_requests': 1, 'total_tokens': 0}, actual_source='transport_pre_dispatch',
                     reason='Connection/pool acquisition failed before HTTP dispatch')
-            elif visual and not _is_known_provider_rejection(error):
+            elif _is_known_provider_rejection(error):
+                # Explicit 4xx provider rejection (e.g. 401 auth / 403 / 404 / 400,
+                # excluding 408/429) proves the gateway rejected the request before
+                # billable generation, even though HTTP transport received the 4xx body.
+                self._budget_ledger.release(reservation_id, reason=reason)
+            elif visual:
                 self._budget_ledger.mark_unknown(reservation_id, reason=reason,
                     known_actual={"llm_requests": 1})
             elif _is_budget_consumption_unknown(error):
@@ -1202,9 +1233,6 @@ class LLMClient:
                     actual_source="estimated",
                     reason=reason,
                 )
-            elif _is_known_provider_rejection(error):
-                # Only an explicit rejection justifies releasing the reservation.
-                self._budget_ledger.release(reservation_id, reason=reason)
             else:
                 # An unclassified provider error is not evidence of zero usage.
                 # Do not retry it blindly, but retain its uncertain charge.

@@ -5,6 +5,64 @@
 按日期倒序记录用户可见的新增、优化与修复。
 当前用法见[使用指南](docs/USAGE_zh.md)，案例与限制见[成果展示](docs/showcase/README_zh.md)。
 
+## 2026-12-25（v2.12）
+
+### 新增
+
+- **持久化多路复用 SSH 连接池（`SSHConnectionPool`）**：新增 `runtime/ssh_pool.py`，支持心跳保活、凭据哈希隔离复用、并发通道限流、空闲回收及内存级远端清单缓存，重复远端命令提速约 `3.8×`。
+- **项目级 `.env` 凭据热更新与统一节点/模型设置**：新增 `integrations/local_env.py` 将密钥原子写入项目本地 `.env` 并即时热加载（零系统环境变量、零 `%APPDATA%` 污染）；统一收口设置入口至左下角，支持删除模型配置、配置图像生成路由（`routes.image`）与 `max_images` 额度，并新增 SSH/GPU 节点管理页（`HostsSettingsTab`）支持在线改密与一键探活。
+- **原生 PDF 预览、自由划选复制与文件右键菜单**：在 `desktop.py` 开启 `text_select=True` 恢复对话与预览区左键划选复制；右侧 `ArtifactDrawer` 默认改用 WebView2/浏览器内置原生 PDF 阅读器（免 Poppler，保留分页渲染切换）；新增通用文件右键菜单（`FileContextMenu`）及预览顶栏快捷操作，支持**在文件夹中显示**、**用系统默认应用打开**（拦截可执行脚本直接运行）和**复制相对/本机完整路径**。
+- **内置 LaTeX（`.tex`）直出学术 HTML 与离线公式渲染**：`report/html_export.py` 支持直接解析 `.tex`、`references.bib`、`\input{...}` 与 `\includegraphics`，采用括号配平解析器处理 `acmart` 导言、嵌套列宽表格、`\citet` 引用及基于 `.aux`/计数器的 `\label`/`\ref`/`\eqref`/`\autoref` 交叉引用；新增 `desktop-ui/src/utils/htmlMath.ts` 在沙箱 HTML 预览中离线预渲染 KaTeX 数学公式为原生 MathML。
+- **中断进程显式安全恢复与失败模型轮自动续跑**：在 `core/process.py` 新增 `reconcile_interrupted_process`，配合 `SessionView` 一键确认恢复卡片，将异常关窗遗留的 `running` 进程按规范封存为 `stopped` 并据实结算账本（绝不重放）；`ui.py` 点击「继续」时自动识别无回执的失败模型调用并走引擎官方 `retry_model=True` 恢复路径。
+
+### 优化
+
+- **桌面端切换会话与轮询提速 ~150–360×**：移除 `Workspace.delivery()` 磁盘扫描期间对全局 `self.lock` 的霸占，新增基于文件 stat 指纹的只读缓存（含 50ms 粗时钟新鲜度保护、环境变量密钥指纹及待审批提案自动绕过），`snapshot()` 改为倒序仅读最近 16 条回复；前端 `App.tsx` 支持已访问会话 0ms 瞬切、过期响应屏蔽与非重叠链式轮询。
+- **桌面工作台交互与排版升级**：侧栏会话按最近活跃时间倒序排列并右对齐展示相对时间（`刚刚`/`5m`/`2h`/`2d`）；打开或切换会话时自动滚到底部且尊重手动上翻；将「仅追加额度」与「追加并继续」清晰解耦；运行中发送的反馈实时显示排队气泡；全面升级 HTML 导出字体为现代清晰中英混排栈并强制齐平等宽数字（`lining-nums tabular-nums`），宽表格自动包裹 `.table-wrap` 横向滚动，彻底消除窄侧栏裁边。
+- **长会话上下文与收敛控速**：将稳态工作集上限提升至窗口 60%（最低 48k tokens）缓解长会话遗忘；为 `budget_pacing_notice` 增加绝对 token/请求底线；非阻塞视觉精修上限收敛为 2 轮；对齐过程说明语言与用户提问语言。
+
+### 修复
+
+- **PDF + HTML 双格式出版物溯源与 LaTeX→HTML 导出增强** *(经 Paratera Linux 真实端到端科研任务实测暴露并验证)*：
+  - 修复 `tools/publication.py` 中 `_bound_publication` 因 `compile_pdf` 默认 `True` 误拦 `format="html"` 导出的问题；升级 `check_report_delivery` / `check_requested_delivery` 支持同稿件当前字节的多格式联合交付校验（`['pdf', 'html']`、`['pdf', 'tex', 'html']`，含字节一致 HTML 副本与外编 `.tex` PDF）；在 `PublicationRequest` 正式开放 `theme`（`academic_paper`、`technical_report`、`engineering_rfc`、`systematic_review`）。
+  - 完善 `report/html_export.py` 的 `_latex_to_markdown_for_html`：将 `\begin{equation}` / `\begin{align}` / `\[...\]` 转为 `$$...$$` 块级公式，保护 KaTeX 数学块内 `\%` 不被误还原，正文规范化 LaTeX 引号/破折号/转义空格（`et al.\ `、`---`、`--`、`` ``...'' ``），并在 `latex_image_targets` 增加 `prefer_raster` 开关以区分 `pdflatex` 外编 PDF 溯源与 HTML 栅格嵌入。
+- **独立复审视觉核验死锁**：明确 `tools/inspection.py` 规则——核实已存在且与当前图片 SHA-256 精确绑定的独立审图记录（`feedback.md` / `review.json`）即可支撑视觉核查结论，并在 `limitations` 披露未再次直接看图，不再误判为 `unresolved` 死锁；保留纯文本终端 JSON 的严格校验契约。
+- **桌面端优雅退出顺序**：`desktop.py` 关窗时改为先断开 SSH 连接池解除阻塞再等待 worker 落盘（放宽至 8 秒），从源头避免正常关窗制造孤儿进程。
+- **工具参数容错与本地服务静默**：在 `LLMClient` 单一入口及历史读取器统一处理提供商返回的工具参数尾部多余 JSON；豁免 `*_env` 环境变量名键免受 UI 脱敏误伤；UI CSP 放行 `data:` 图片与同源 `blob:` PDF 帧；静默处理客户端主动断开导致的 `WinError 10053` / `BrokenPipeError` 刷屏日志。
+
+### 实测验证
+
+- **Paratera Linux 真实端到端科研任务验证**（`bubblewrap` 真实沙箱 + `DeepSeek-V4.1-Flash-1017` + `gpt-5.4` 真实视觉路由 + 强制独立复审）：
+  - **机器学习概率校准与标签噪声消融实验**（810 折分层 CV、2 轮视觉审图通过、12 页 `pdflatex` PDF + 955 KB `academic_paper` HTML 双格式同源交付）：**`completed`**（`78` 次请求、`5.24M` tok、`32` 项成果，独立复审通过，0 未决项）。
+  - **科学计算 Duffing ODE 排错与 4 阶收敛验证**（`--source` 只读源码挂载、定位修复 3 类物理/数值/CV 泄露缺陷、`7/7` 测试通过、实测收敛阶 `4.106`、参数精准命中真值、7 页 PDF + 797 KB HTML）：**`completed`**（`65` 次请求、`4.24M` tok、`20` 项成果，独立复审通过，0 未决项）。
+  - **跨会话成果复用与可辨识性延伸实验**（`--from-session` + `--reuse artifacts` 字节级直接复用已修复 `duffing_fit` 包、40 组噪声/时域拟合、2 轮视觉审图、`engineering_rfc` 381 KB HTML）：**`completed`**（`48` 次请求、`3.01M` tok、`17` 项成果，独立复审通过，0 未决项）。
+  - **ACM 双栏文献综述 + `.tex`→HTML 联动**（`--allow-network`、16 篇真实 arXiv 文献、7 页 `acmart` PDF 零未定义引用、3 轮视觉审图、`c0e03dce` 升级后 888 KB HTML 实测 0 公式/引号/破折号/`\ref` 残留）：诚实交付 **`partial` / `paused`**（`108` 次请求、`6.12M` tok；暴露并促成 `c0e03dce` 导出器修复；手工 `bash pdflatex` 编出的外部 PDF 未在 `run_process.inputs` 显式绑定全部依赖，严格溯源门禁如实拦截）。
+- **Paratera Linux 全量自动化回归（`c0e03dce`）**：14 套 v2.12 与基准适配套件 **`82/82` 全部通过**（`23.8s`）+ `simple_ar.app.dev_checks quick core release` **`526/526` 全部通过**（`261.7s`，1 skip）；`desktop-ui` `tsc --noEmit` 0 错误。
+
+## 2026-12-09
+
+### 新增
+
+- **多主题 HTML 学术报告与真实校验徽章**：在 `report/html_export.py` 新增四套声明式排版主题（`academic_paper`、`systematic_review`、`engineering_rfc`、`technical_report`），新增 `report/verification_badge.py` 严格从已落盘回执与独立复审记录汇总事实性徽章（独立复审通过、视觉审图通过、实验零退出执行次数、字节绑定出版物，绝不伪造通过态），同步展示于导出 HTML 与桌面端 `SessionView` 交付卡片。
+- **桌面端原生多会话并行（`SessionWorkerPool`）**：新增 `app/worker_pool.py` 替换 `ui.py` 中的全局单任务锁，实现按任务粒度防重入、多会话并发执行（默认上限 `max_concurrent=4`），并在多会话共用同一远端 SSH/GPU 节点时给出非阻塞的资源争用提示。
+- **分角色模型路由可视化配置与会话标题管理**：在 `integrations/model_settings.py` 新增原子化 `save_routes`，并在桌面端 `SettingsView` 新增「分角色模型路由（`[routes]`）」卡片（支持可视化配置 `text`/`vision`/`review`/`writing`/`code`）；在左侧 `Sidebar` 支持智能短标题与内联重命名（持久化 `display_title`，不污染不可变原始研究主题 `topic`）。
+- **本地直连远端 SSH / GPU 服务器（`SSHRemoteBackend`）**：新增 `runtime/hosts.py`（`hosts.toml` 主机注册表，支持 `identity_file`、`password_env`、远端只读数据目录 `read_only_mounts` 及单文件回传体积上限 `max_pull_file_mb`）与 `runtime/ssh_backend.py`（OpenSSH / Paramiko 双传输、免 `rsync` 增量压缩同步、远端 `HF_HOME`/`TORCH_HOME`/`PIP_CACHE_DIR` 缓存隔离、实时 `nvidia-smi` 遥测，以及完整的本地 `process_invocation.v1` 回执、SHA-256 哈希溯源与 `BudgetLedger` 记账）。
+- **可复现图表包与画布圈选修订（`FigureBundle`）**：新增 `report/figure_bundle.py`（自动关联绘图脚本、SHA-256 去重不可变历史版本 `v1`/`v2` 归档及结构化修订反馈），并在桌面端新增 `FigureInspectorModal`（支持 `Figure | Code` 切换查看绘图源码、历史版本对比、画布鼠标拖拽画圈批注与一键提交 Agent 改代码重绘）。
+- **纯 Python 无 LaTeX 学术 HTML 导出与沙箱预览**：新增 `report/html_export.py`（单文件 Base64 内嵌图 + KaTeX 公式 + 打印 PDF 样式，零 Pandoc/LaTeX 依赖）、`export_report` 支持 `format="html"`，以及桌面端 `ArtifactDrawer` 内置安全沙箱 `<iframe srcDoc>` 渲染与 `渲染预览 | 源码` 切换。
+- **分角色 `review` 模型路由与长任务可控性**：`models.toml` 新增可选 `routes.review` 独立复审路由（自动回退 `writing` → 主模型）；新增预算水位自控速（`budget_pacing_notice` 含末轮 `CRITICAL` 强收口梯度）、长进程 5s 节流实时进度流（`ThrottledProcessProgress`），以及支持会话中途增授「自动审图（`allow_vision`）」权限。
+
+### 优化
+
+- **桌面工作台交互全面升级**：统一收口至 React 版 `desktop-ui` 并退役旧版 `ui_assets/`；将 `SessionView` 升级为无边框流式时间线（`app/timeline.py` + `TimelineFeed.tsx`），连续工具操作自动合并为单行可展开折叠组；底栏权限按钮收敛为视口钳制防遮挡的 `CapabilitiesPopover` 下拉列表；新增 `RemoteHostPanel`（Host 显存/利用率遥测卡片 + 滚动实时终端分屏）及新建页算力节点选择器与一键 GPU 探针。
+- **系统框架层效率与架构瘦身**：新增 `core/payload_sanitize.py` 在 LLM 观测投影关口无损剥离 `data:image/...;base64,...` 像素乱码（不改磁盘原文与哈希），基于每模型 `context_input_tokens` 动态伸缩冷热观测窗口，强化独立复审增量去重与 `blocking / advisory` 收敛约束；抽象 `ExecutionBackend` 协议与安装路径自包含 `AppPaths`（将 WebView2 缓存锁在项目/安装目录 `data/webview_cache`，杜绝 `%APPDATA%` 污染）；拆分 `workspace.py`（`workspace_process.py`、`workspace_provenance.py`）与 `cli/main.py`（`cli/render.py`），并清理 45 处历史废弃契约标签。
+
+### 修复
+
+- 在 `ReportDelivery.formats` 与 `check_report_delivery` 中将 `'html'` 纳入一等字节绑定出版物格式（同时保持 `'pdf'` 严格契约不变），解决纯 HTML 报告任务被正式交付评审门禁误拦死循环的问题。
+- 修复 `llm.py` `_reconcile_failed_budget_attempt` 判定顺序，使网关明确 `4xx` 拒绝（`400`/`401`/`403`/`404`）正确释放预算预留而非误判 `unknown` 导致会话卡死；修复 `ui.py` 运行中动态切换「自动批准」不生效的问题；在 `tools/inspection.py` 与 `ask_user` 契约中将对话式进度/状态追问与最终交付验收标准解耦；支持右侧 `ArtifactDrawer` 拖拽调宽与一键展开。
+- 修复 `BudgetRingPopover` 追加额度（`authorize_remaining`）后未以 `resources.remaining` 实时刷新剩余额度的口径问题，并改为 `fixed` 视口边界钳制定位，彻底解决窄窗或三栏模式下被侧栏遮挡的问题。
+- 为 Windows 下缺少 `ripgrep`（`rg`）的场景补齐 `search_files` 纯 Python 同边界兜底，并为模型偶发输出工具参数尾部多余字符（`JSONDecodeError: Extra data`）增加严格的 `raw_decode` 首对象提取容错。
+
 ## 2026-11-22
 
 ### 新增

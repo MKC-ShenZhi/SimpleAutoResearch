@@ -14,6 +14,7 @@ export interface CreationDefaults {
   max_images: number;
   allow_execution: boolean;
   sandbox_execution: boolean;
+  sandbox_gpu?: boolean;
   allow_network: boolean;
   allow_vision: boolean;
   independent_review_required: boolean;
@@ -27,13 +28,21 @@ export interface MetaResponse {
   tasks: string;
   profiles: ModelProfileSummary[];
   creation_defaults: CreationDefaults;
+  platform?: string;
+  vision_route?: {
+    available: boolean;
+    profile?: string | null;
+    model?: string | null;
+  };
 }
 
 export interface TaskListItem {
   task: string;
   topic: string;
+  display_title?: string;
   status: string;
   worker_live?: boolean;
+  updated_at?: number;
 }
 
 export interface ActivityItem {
@@ -71,12 +80,34 @@ export interface ResourceEntry {
   reason?: string;
 }
 
+export interface TimelineToolItem {
+  tool: string;
+  status: string;
+  label: string;
+  summary?: string;
+  error?: string;
+  duration_sec?: number | null;
+}
+
+export interface TimelineTurn {
+  turn: number;
+  request_count: number;
+  reply: string;
+  tools: TimelineToolItem[];
+}
+
 export interface TaskSnapshot {
   task: string;
   mode: string;
   worker_live: boolean;
   stop_requested: boolean;
   worker_error: string | null;
+  live_progress?: {
+    message: string;
+    updated_at: number;
+    lines?: string[];
+  } | null;
+  execution_host?: string | null;
   local_workers: string[];
   auto_approve?: boolean;
   replies?: Array<{
@@ -84,6 +115,7 @@ export interface TaskSnapshot {
     request_count: number;
     content: string;
   }>;
+  timeline?: TimelineTurn[];
   manifest: {
     session_id?: string;
     topic?: string;
@@ -133,6 +165,79 @@ export interface TaskSnapshot {
   };
 }
 
+export interface HostProfileSummary {
+  host_id: string;
+  host: string;
+  port: number;
+  user: string;
+  auth_mode: string;
+  password_env?: string | null;
+  credential_ready: boolean;
+  remote_root: string;
+  python: string;
+  read_only_mounts: Record<string, string>;
+  max_pull_file_mb?: number;
+}
+
+export interface HostsResponse {
+  source_path: string | null;
+  hosts: HostProfileSummary[];
+}
+
+export interface HostProbeResult {
+  backend_kind: string;
+  host_id: string;
+  platform: string;
+  python_path?: string | null;
+  uv_available: boolean;
+  gpu_summary: string;
+  sandbox_available: boolean;
+}
+
+export interface GpuDeviceInfo {
+  name: string;
+  memory_used_mb?: number | null;
+  memory_total_mb?: number | null;
+  utilization_pct?: number | null;
+}
+
+export interface HostTelemetry {
+  host_id: string;
+  status: string;
+  platform: string;
+  gpus: GpuDeviceInfo[];
+  note: string;
+}
+
+export interface FigureRevision {
+  version: number;
+  filename: string;
+  sha256: string;
+  size_bytes: number;
+  created_at: string;
+  note: string;
+}
+
+export interface FigureBundle {
+  figure_id: string;
+  path: string;
+  name: string;
+  mount: string;
+  sha256: string;
+  size_bytes: number;
+  generator_script: string | null;
+  revisions: FigureRevision[];
+}
+
+export interface FigureAnnotationItem {
+  id: string;
+  note: string;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+}
+
 export interface DeliveryFile {
   group: string;
   mount: string;
@@ -152,6 +257,13 @@ export interface DeliveryVersion {
   };
 }
 
+export interface VerificationBadge {
+  kind: string;
+  tone: 'emerald' | 'sky' | 'amber' | 'zinc' | string;
+  label: string;
+  detail?: string;
+}
+
 export interface DeliverySnapshot {
   label: string;
   current: boolean;
@@ -164,6 +276,7 @@ export interface DeliverySnapshot {
   review?: unknown;
   review_notice?: string;
   diagnostic?: string;
+  verification_badges?: VerificationBadge[];
 }
 
 export interface FileEntry {
@@ -201,6 +314,7 @@ export interface ModelSettingsResponse {
   path: string;
   catalog_sha256: string;
   default_text: string | null;
+  routes?: Record<string, string>;
   profiles: ModelSettingsProfile[];
 }
 

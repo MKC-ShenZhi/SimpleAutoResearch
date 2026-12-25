@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
   Archive,
+  Check,
   FolderOpen,
   Moon,
   PanelLeftClose,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -22,11 +24,23 @@ interface SidebarProps {
   onToggleTheme: () => void;
   onNewResearch: () => void;
   onSelectTask: (task: string) => void;
+  onRenameTask?: (task: string, title: string) => Promise<void>;
   onArchiveTask: (task: string) => Promise<void>;
   onDeleteTask: (task: string) => Promise<void>;
   onOpenSettings: () => void;
   onRefresh: () => void;
   onCollapse: () => void;
+}
+
+function formatRelativeTime(epochSec?: number): string {
+  if (!epochSec || !Number.isFinite(epochSec)) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - Math.floor(epochSec));
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)}d`;
+  if (diff < 86400 * 365) return `${Math.floor(diff / (86400 * 30))}mo`;
+  return `${Math.floor(diff / (86400 * 365))}y`;
 }
 
 function statusMeta(status: string, workerLive?: boolean): { color: string; label: string; pulse?: boolean } {
@@ -60,6 +74,7 @@ export function Sidebar({
   onToggleTheme,
   onNewResearch,
   onSelectTask,
+  onRenameTask,
   onArchiveTask,
   onDeleteTask,
   onOpenSettings,
@@ -68,6 +83,14 @@ export function Sidebar({
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [editingTask, setEditingTask] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState('');
+
+  const shortTitle = (item: TaskListItem) => {
+    if (item.display_title?.trim()) return item.display_title.trim();
+    const raw = (item.topic || item.task).trim().split(/[\r\n。！？.!?]/)[0].trim();
+    return raw.length > 34 ? `${raw.slice(0, 34)}…` : raw || item.task;
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -122,7 +145,7 @@ export function Sidebar({
       </div>
 
       {/* Primary New Research CTA */}
-      <div className="px-3 pb-2">
+      <div className="px-3 pb-3">
         <button
           onClick={onNewResearch}
           className="flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2 text-[13.5px] font-medium transition-all cursor-pointer"
@@ -134,21 +157,6 @@ export function Sidebar({
         >
           <Plus className="h-4 w-4" />
           <span>新建研究</span>
-        </button>
-      </div>
-
-      {/* Navigation Links */}
-      <div className="px-3 pb-3 space-y-0.5">
-        <button
-          onClick={onOpenSettings}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer"
-          style={{
-            backgroundColor: viewMode === 'settings' ? 'var(--bg-surface-hover)' : 'transparent',
-            color: viewMode === 'settings' ? 'var(--text-primary)' : 'var(--text-secondary)',
-          }}
-        >
-          <Settings className="h-4 w-4 shrink-0" />
-          <span>模型与连接设置</span>
         </button>
       </div>
 
@@ -220,12 +228,51 @@ export function Sidebar({
                       <span className={`relative inline-flex h-2 w-2 rounded-full ${st.color}`} />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div
-                        className="truncate text-[13px] font-medium leading-snug"
-                        style={{ color: selected ? 'var(--text-primary)' : 'var(--text-secondary)' }}
-                      >
-                        {item.topic || item.task}
-                      </div>
+                      {editingTask === item.task ? (
+                        <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            autoFocus
+                            value={titleDraft}
+                            onChange={(e) => setTitleDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void onRenameTask?.(item.task, titleDraft.trim()).finally(() => setEditingTask(null));
+                              } else if (e.key === 'Escape') {
+                                setEditingTask(null);
+                              }
+                            }}
+                            className="w-full rounded border bg-zinc-900 px-1.5 py-0.5 text-[12.5px] text-zinc-100 outline-none"
+                            style={{ borderColor: 'var(--border-strong)' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void onRenameTask?.(item.task, titleDraft.trim()).finally(() => setEditingTask(null))}
+                            className="rounded p-0.5 text-emerald-400 hover:bg-white/10 cursor-pointer"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2">
+                          <div
+                            className="truncate text-[13px] font-medium leading-snug"
+                            title={item.topic || item.task}
+                            style={{ color: selected ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+                          >
+                            {shortTitle(item)}
+                          </div>
+                          {item.updated_at ? (
+                            <span
+                              className="shrink-0 font-mono text-[11px] opacity-65 transition-opacity group-hover:opacity-0"
+                              style={{ color: 'var(--text-muted)' }}
+                              title={new Date(item.updated_at * 1000).toLocaleString()}
+                            >
+                              {formatRelativeTime(item.updated_at)}
+                            </span>
+                          ) : null}
+                        </div>
+                      )}
                       <div className="mt-0.5 flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         <span className="shrink-0 whitespace-nowrap">{st.label}</span>
                         <span className="shrink-0">·</span>
@@ -234,8 +281,25 @@ export function Sidebar({
                     </div>
                   </button>
 
-                  {item.task !== '.' && !item.worker_live && (
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                  {item.task !== '.' && !item.worker_live && editingTask !== item.task && (
+                    <div
+                      className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-md px-1 py-0.5 opacity-0 shadow-sm transition-opacity group-hover:pointer-events-auto group-hover:opacity-100"
+                      style={{ backgroundColor: selected ? 'var(--bg-surface-hover)' : 'var(--bg-sidebar)' }}
+                    >
+                      {onRenameTask && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingTask(item.task);
+                            setTitleDraft(item.display_title || shortTitle(item));
+                          }}
+                          title="重命名会话标题"
+                          className="rounded p-1 hover:bg-white/10 cursor-pointer"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -293,25 +357,30 @@ export function Sidebar({
         )}
       </div>
 
-      {/* Bottom Footer */}
+      {/* Bottom Footer: Unified Model, Server & Theme Entry */}
       <div
-        className="flex items-center justify-between border-t px-3 py-2.5"
+        className="flex items-center justify-between gap-1.5 border-t px-2.5 py-2.5"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
         <button
           onClick={onOpenSettings}
-          className="flex items-center gap-2 min-w-0 rounded-md px-1.5 py-1 text-left transition-colors hover:opacity-100 opacity-85 cursor-pointer"
-          title={`当前默认模型: ${defaultModel}`}
+          className="flex flex-1 items-center gap-2 min-w-0 rounded-lg px-2 py-1.5 text-left transition-colors hover:opacity-100 cursor-pointer"
+          style={{
+            backgroundColor: viewMode === 'settings' ? 'var(--bg-surface-hover)' : 'transparent',
+            color: viewMode === 'settings' ? 'var(--text-primary)' : 'var(--text-secondary)',
+          }}
+          title={`模型与算力设置（当前默认：${defaultModel}）`}
         >
-          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-          <span className="truncate text-[12px] font-mono" style={{ color: 'var(--text-secondary)' }}>
-            {defaultModel}
-          </span>
+          <Settings className="h-4 w-4 shrink-0 opacity-80" />
+          <div className="min-w-0 flex-1">
+            <div className="text-[12px] font-medium leading-tight">模型与算力设置</div>
+            <div className="truncate font-mono text-[10.5px] opacity-70">{defaultModel}</div>
+          </div>
         </button>
         <button
           onClick={onToggleTheme}
           title={dark ? '切换到浅色主题' : '切换到深色主题'}
-          className="rounded-lg p-1.5 transition-colors cursor-pointer"
+          className="shrink-0 rounded-lg p-1.5 transition-colors cursor-pointer"
           style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-surface)' }}
         >
           {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}

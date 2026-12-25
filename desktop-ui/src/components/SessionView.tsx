@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
@@ -24,7 +24,11 @@ import { api } from '../api';
 import type { DeliveryFile, DeliverySnapshot, MetaResponse, TaskSnapshot } from '../types';
 import { summarizeResources } from '../utils/resources';
 import { BudgetRingPopover } from './BudgetRingPopover';
+import { CapabilitiesPopover } from './CapabilitiesPopover';
+import { FileContextMenu, type FileContextMenuState } from './FileContextMenu';
 import { MarkdownView } from './MarkdownView';
+import { RemoteHostPanel } from './RemoteHostPanel';
+import { TimelineFeed } from './TimelineFeed';
 
 interface SessionViewProps {
   meta: MetaResponse | null;
@@ -83,6 +87,46 @@ export function SessionView({
   const [showRejectBox, setShowRejectBox] = useState(false);
   const [extraTurns, setExtraTurns] = useState('15');
   const [extraTokens, setExtraTokens] = useState('500000');
+  const [fileCtxMenu, setFileCtxMenu] = useState<FileContextMenuState | null>(null);
+  const streamRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+
+  const handleStreamScroll = () => {
+    const el = streamRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
+
+  useEffect(() => {
+    stickToBottomRef.current = true;
+    const raf = requestAnimationFrame(() => {
+      const el = streamRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [snapshot.task]);
+
+  const streamTailKey = [
+    snapshot.task,
+    snapshot.timeline?.length ?? 0,
+    snapshot.replies?.length ?? 0,
+    snapshot.activity_total,
+    snapshot.feedback_submissions?.length ?? 0,
+    delivery ? `${delivery.current ? 1 : 0}:${delivery.files.length}:${delivery.summary?.length ?? 0}` : '',
+    snapshot.live_progress?.message ?? '',
+    snapshot.approval?.token ?? '',
+  ].join('|');
+
+  useEffect(() => {
+    if (!stickToBottomRef.current) return;
+    const raf = requestAnimationFrame(() => {
+      const el = streamRef.current;
+      if (el && stickToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [streamTailKey]);
 
   const statusBadge = formatStatus(snapshot.manifest.status, snapshot.worker_live);
   const resSummary = summarizeResources(snapshot.resources);
@@ -95,6 +139,24 @@ export function SessionView({
     ((typeof remaining.llm_requests === 'number' && remaining.llm_requests <= 0) ||
       (typeof remaining.total_tokens === 'number' && remaining.total_tokens < 25000) ||
       /allowance|budget|exhausted/i.test(snapshot.manifest.status_reason || ''));
+  const hasInterruptedProcess =
+    !snapshot.worker_live &&
+    /Process is live or unknown|live or unknown; cannot replay/i.test(
+      `${snapshot.manifest.status_reason || ''} ${snapshot.worker_error || ''}`
+    );
+
+  const handleReconcileInterrupted = async () => {
+    try {
+      setBusy('reconcile');
+      const res = await api.reconcileInterruptedProcess(snapshot.task, true);
+      onNotify(res.message || '已确认中断进程结束并继续执行');
+      await onReload();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '恢复中断进程失败', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const handlePause = async () => {
     try {
@@ -153,16 +215,24 @@ export function SessionView({
     }
   };
 
-  const handleGrantAccess = async (kind: 'execution' | 'network') => {
+  const handleGrantAccess = async (kind: 'execution' | 'network' | 'vision') => {
     try {
       setBusy(`grant-${kind}`);
       await api.grantAccess(
         snapshot.task,
         kind === 'execution'
           ? { allow_execution: true, auto_approve: true }
-          : { allow_network: true }
+          : kind === 'network'
+            ? { allow_network: true }
+            : { allow_vision: true }
       );
-      onNotify(kind === 'execution' ? '已为本会话开启允许执行（自动批准）' : '已为本会话开启联网检索');
+      onNotify(
+        kind === 'execution'
+          ? '已为本会话开启允许执行（自动批准）'
+          : kind === 'network'
+            ? '已为本会话开启联网检索'
+            : '已为本会话开启自动审图'
+      );
       await onReload();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '开启权限失败', 'error');
@@ -183,7 +253,7 @@ export function SessionView({
     }
     try {
       setBusy('authorize');
-      const res = await api.authorizeRemaining(snapshot.task, allowances);
+      const res = await api.authorizeRemaining(snapshot.task, allowances, true);
       onNotify(res.message || '已追加额度并继续执行');
       await onReload();
     } catch (err) {
@@ -193,11 +263,14 @@ export function SessionView({
     }
   };
 
-  const handleAuthorizeDirect = async (allowances: { llm_requests?: number; total_tokens?: number }) => {
+  const handleAuthorizeDirect = async (
+    allowances: { llm_requests?: number; total_tokens?: number },
+    autoResume: boolean
+  ) => {
     try {
       setBusy('authorize');
-      const res = await api.authorizeRemaining(snapshot.task, allowances);
-      onNotify(res.message || '已追加额度并继续执行');
+      const res = await api.authorizeRemaining(snapshot.task, allowances, autoResume);
+      onNotify(res.message || (autoResume ? '已追加额度并继续执行' : '已追加剩余额度'));
       await onReload();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '追加额度失败', 'error');
@@ -356,7 +429,7 @@ export function SessionView({
       </header>
 
       {/* Main Conversation & Activity Stream */}
-      <div className="flex-1 overflow-y-auto px-5 py-6">
+      <div ref={streamRef} onScroll={handleStreamScroll} className="flex-1 overflow-y-auto px-5 py-6">
         <div className="mx-auto max-w-[780px] space-y-5">
           {/* Worker Error Banner */}
           {snapshot.worker_error && (
@@ -366,10 +439,17 @@ export function SessionView({
             </div>
           )}
 
-          {/* User Requests & Assistant Replies Stream */}
+          {/* User Requests & Borderless Interleaved Timeline Stream */}
           {snapshot.requests.map((req, idx) => {
-            const turnReplies = (snapshot.replies || []).filter(
-              (r) => r.request_count === idx + 1 || (idx === snapshot.requests.length - 1 && r.request_count > snapshot.requests.length)
+            const turnTimeline = (snapshot.timeline || []).filter(
+              (t) =>
+                t.request_count === idx + 1 ||
+                (idx === snapshot.requests.length - 1 && t.request_count > snapshot.requests.length)
+            );
+            const fallbackReplies = (snapshot.replies || []).filter(
+              (r) =>
+                r.request_count === idx + 1 ||
+                (idx === snapshot.requests.length - 1 && r.request_count > snapshot.requests.length)
             );
             return (
               <div key={idx} className="space-y-4">
@@ -388,18 +468,18 @@ export function SessionView({
                   </div>
                 </div>
 
-                {turnReplies.map((reply) => (
-                  <div
-                    key={reply.turn}
-                    className="rounded-2xl border px-5 py-4"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-subtle)',
-                    }}
-                  >
-                    <MarkdownView content={reply.content} />
-                  </div>
-                ))}
+                {turnTimeline.length > 0 ? (
+                  <TimelineFeed
+                    turns={turnTimeline}
+                    workerLive={snapshot.worker_live && idx === snapshot.requests.length - 1}
+                  />
+                ) : (
+                  fallbackReplies.map((reply) => (
+                    <div key={reply.turn} className="px-1 text-[14px] leading-relaxed">
+                      <MarkdownView content={reply.content} />
+                    </div>
+                  ))
+                )}
               </div>
             );
           })}
@@ -662,6 +742,30 @@ export function SessionView({
                 </span>
               </div>
 
+              {delivery.verification_badges && delivery.verification_badges.length > 0 && (
+                <div className="mb-3 flex flex-wrap gap-1.5">
+                  {delivery.verification_badges.map((badge, bi) => {
+                    const toneCls =
+                      badge.tone === 'emerald'
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400'
+                        : badge.tone === 'sky'
+                          ? 'border-sky-500/35 bg-sky-500/10 text-sky-400'
+                          : badge.tone === 'amber'
+                            ? 'border-amber-500/35 bg-amber-500/10 text-amber-400'
+                            : 'border-zinc-700 bg-zinc-800/70 text-zinc-300';
+                    return (
+                      <span
+                        key={`${badge.kind}-${bi}`}
+                        title={badge.detail || badge.label}
+                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${toneCls}`}
+                      >
+                        {badge.label}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+
               {delivery.summary && <MarkdownView content={delivery.summary} />}
 
               {delivery.unresolved.length > 0 && (
@@ -681,6 +785,15 @@ export function SessionView({
                     <button
                       key={`${f.mount}/${f.path}`}
                       onClick={() => onSelectArtifact(f)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setFileCtxMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          target: { mount: f.mount, path: f.path, name: f.name },
+                        });
+                      }}
+                      title={`${f.path}（左键预览 · 右键打开文件夹/复制路径）`}
                       className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] transition-colors cursor-pointer"
                       style={{
                         backgroundColor: 'var(--bg-app)',
@@ -706,35 +819,96 @@ export function SessionView({
             </div>
           )}
 
+          {/* Queued (Pending Adoption) Feedback Bubbles */}
+          {(snapshot.feedback_submissions || [])
+            .filter((s) => s.status !== 'applied' && s.feedback)
+            .map((sub, si) => (
+              <div key={sub.submission_id || `pending-fb-${si}`} className="flex justify-end">
+                <div
+                  className="max-w-[82%] rounded-2xl border px-4 py-3 text-[13.5px] leading-relaxed"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'rgba(245, 158, 11, 0.45)',
+                  }}
+                >
+                  <div className="mb-1 flex items-center gap-2 text-[11px] font-medium text-amber-400">
+                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+                    <span>
+                      {snapshot.worker_live
+                        ? '已排队 · 等待当前步骤完成后立即采纳'
+                        : '待采纳意见 · 点击「继续」后生效'}
+                    </span>
+                  </div>
+                  <div className="whitespace-pre-wrap">{sub.feedback}</div>
+                </div>
+              </div>
+            ))}
+
+          {/* Interrupted Process Recovery Card */}
+          {hasInterruptedProcess && (
+            <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-[13px]">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="font-medium text-amber-300">
+                    检测到上次关闭客户端时有一条命令被异常中断（无法自动重放）
+                  </div>
+                  <div className="text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    出于安全与账本审计约束，系统不会在未知状态下自动重跑已发出的进程。确认该命令已停止后，可将其标记为「已中断（不重放）」并立即恢复当前会话。
+                  </div>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleReconcileInterrupted()}
+                      disabled={busy === 'reconcile'}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-1.5 text-[12.5px] font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                    >
+                      {busy === 'reconcile' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                      <span>确认命令已中断并继续任务</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Running Indicator */}
           {snapshot.worker_live && (
             <div
               className="flex items-center justify-between rounded-xl border px-4 py-2.5 text-[13px]"
               style={{
                 backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
+                borderColor: snapshot.stop_requested ? 'rgba(245, 158, 11, 0.45)' : 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
               }}
             >
-              <div className="flex items-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin" style={{ color: 'var(--accent)' }} />
-                <span>
-                  {snapshot.stop_requested
-                    ? '已请求打断，正在当前操作边界安全保存并暂停…'
-                    : '研究任务正在推进中，界面将自动刷新最新回执与成果…'}
-                </span>
+              <div className="min-w-0 flex-1 pr-3">
+                <div className="flex items-center gap-2">
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: snapshot.stop_requested ? '#f59e0b' : 'var(--accent)' }} />
+                  <span>
+                    {snapshot.stop_requested
+                      ? '已请求安全暂停：正在等待当前模型/命令返回后落盘暂停（不丢进度）…'
+                      : '研究任务正在推进中，界面将自动刷新最新回执与成果…'}
+                  </span>
+                </div>
+                {snapshot.live_progress?.message && (
+                  <div
+                    className="mt-1 truncate pl-6 font-mono text-[12px] opacity-85"
+                    title={snapshot.live_progress.message}
+                  >
+                    {snapshot.live_progress.message}
+                  </div>
+                )}
               </div>
-              {!snapshot.stop_requested && (
-                <button
-                  onClick={handlePause}
-                  disabled={busy === 'stop'}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[12px] font-medium text-rose-400 hover:bg-rose-500/20 cursor-pointer"
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                  <span>打断暂停</span>
-                </button>
-              )}
             </div>
+          )}
+
+          {(snapshot.execution_host || (snapshot.live_progress?.lines?.length ?? 0) > 0) && (
+            <RemoteHostPanel
+              hostId={snapshot.execution_host || null}
+              workerLive={snapshot.worker_live}
+              lines={snapshot.live_progress?.lines || []}
+            />
           )}
         </div>
       </div>
@@ -762,75 +936,22 @@ export function SessionView({
             className="w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[13.5px] outline-none placeholder:opacity-55"
           />
           <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pb-2.5 pt-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                onClick={() => {
-                  if (!snapshot.access?.allow_execution) void handleGrantAccess('execution');
-                }}
-                disabled={busy !== null || snapshot.worker_live || Boolean(snapshot.access?.allow_execution)}
-                title={snapshot.access?.allow_execution ? '本会话已授予执行权限' : '为本会话开启命令执行权限'}
-                className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[12px] transition-colors cursor-pointer disabled:cursor-default"
-                style={{
-                  backgroundColor: snapshot.access?.allow_execution ? 'var(--accent-soft)' : 'transparent',
-                  borderColor: snapshot.access?.allow_execution ? 'var(--accent)' : 'var(--border-subtle)',
-                  color: snapshot.access?.allow_execution ? 'var(--accent)' : 'var(--text-muted)',
-                }}
-              >
-                <Terminal className="h-3.5 w-3.5" />
-                <span>允许执行</span>
-              </button>
-
-              {snapshot.access?.allow_execution && (
-                <button
-                  onClick={() => void handleToggleAutoApprove()}
-                  disabled={busy !== null}
-                  title="切换是否自动批准授权范围内的命令执行"
-                  className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[12px] transition-colors cursor-pointer"
-                  style={{
-                    backgroundColor: snapshot.auto_approve ? 'var(--accent-soft)' : 'transparent',
-                    borderColor: snapshot.auto_approve ? 'var(--accent)' : 'var(--border-subtle)',
-                    color: snapshot.auto_approve ? 'var(--accent)' : 'var(--text-muted)',
-                  }}
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  <span>自动批准</span>
-                </button>
-              )}
-
-              <button
-                onClick={() => {
-                  if (!snapshot.access?.allow_network) void handleGrantAccess('network');
-                }}
-                disabled={busy !== null || snapshot.worker_live || Boolean(snapshot.access?.allow_network)}
-                title={snapshot.access?.allow_network ? '本会话已开启联网检索' : '为本会话开启联网检索权限'}
-                className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[12px] transition-colors cursor-pointer disabled:cursor-default"
-                style={{
-                  backgroundColor: snapshot.access?.allow_network ? 'var(--accent-soft)' : 'transparent',
-                  borderColor: snapshot.access?.allow_network ? 'var(--accent)' : 'var(--border-subtle)',
-                  color: snapshot.access?.allow_network ? 'var(--accent)' : 'var(--text-muted)',
-                }}
-              >
-                <Globe className="h-3.5 w-3.5" />
-                <span>联网检索</span>
-              </button>
-
-              <button
-                onClick={() => setRequireReview((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[12px] transition-colors cursor-pointer"
-                style={{
-                  backgroundColor: requireReview ? 'var(--accent-soft)' : 'transparent',
-                  borderColor: requireReview ? 'var(--accent)' : 'var(--border-subtle)',
-                  color: requireReview ? 'var(--accent)' : 'var(--text-muted)',
-                }}
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                <span>独立复核</span>
-              </button>
+            <div className="flex items-center gap-1.5">
+              <CapabilitiesPopover
+                snapshot={snapshot}
+                requireReview={requireReview}
+                visionAvailable={Boolean(meta?.vision_route?.available)}
+                busy={busy}
+                onGrantAccess={handleGrantAccess}
+                onToggleAutoApprove={handleToggleAutoApprove}
+                onToggleRequireReview={() => setRequireReview((v) => !v)}
+              />
             </div>
             <div className="flex items-center gap-2">
               <BudgetRingPopover
                 summary={resSummary}
                 workerLive={snapshot.worker_live}
+                taskStatus={snapshot.manifest.status}
                 busy={busy === 'authorize'}
                 onAuthorize={handleAuthorizeDirect}
               />
@@ -870,35 +991,45 @@ export function SessionView({
                 </div>
               )}
 
-              {snapshot.worker_live && !feedback.trim() ? (
+              {snapshot.worker_live && (
                 <button
                   onClick={handlePause}
                   disabled={busy === 'stop' || snapshot.stop_requested}
-                  title="在安全边界打断并暂停当前任务"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-1.5 text-[12.5px] font-medium text-rose-400 hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
+                  title="在安全边界暂停当前任务（等待当前步骤落盘后停止）"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/12 px-3 py-1.5 text-[12.5px] font-medium text-rose-400 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
                 >
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                  <span>{snapshot.stop_requested ? '暂停中…' : '停止'}</span>
-                </button>
-              ) : (
-                <button
-                  onClick={handleSendFeedback}
-                  disabled={busy === 'feedback' || !feedback.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-35 cursor-pointer"
-                  style={{ backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)' }}
-                >
-                  {busy === 'feedback' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  )}
-                  <span>发送反馈</span>
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>{snapshot.stop_requested ? '暂停中…' : '安全暂停'}</span>
                 </button>
               )}
+              <button
+                onClick={handleSendFeedback}
+                disabled={busy === 'feedback' || !feedback.trim()}
+                title={snapshot.worker_live ? '将意见加入排队，当前步骤完成后立即采纳' : '发送意见并继续任务'}
+                className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-35 cursor-pointer"
+                style={{ backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)' }}
+              >
+                {busy === 'feedback' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ArrowUp className="h-3.5 w-3.5" />
+                )}
+                <span>{snapshot.worker_live ? '排队发送' : '发送并继续'}</span>
+              </button>
             </div>
           </div>
         </div>
       </div>
+
+      <FileContextMenu
+        task={snapshot.task}
+        state={fileCtxMenu}
+        onClose={() => setFileCtxMenu(null)}
+        onPreview={(target) =>
+          onSelectArtifact({ group: target.mount, mount: target.mount, path: target.path, name: target.name })
+        }
+        onNotify={onNotify}
+      />
     </div>
   );
 }

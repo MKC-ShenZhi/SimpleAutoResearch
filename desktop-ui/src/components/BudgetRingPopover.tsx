@@ -5,8 +5,12 @@ import type { ResourceSummary } from '../utils/resources';
 interface BudgetRingPopoverProps {
   summary: ResourceSummary;
   workerLive: boolean;
+  taskStatus?: string;
   busy: boolean;
-  onAuthorize: (allowances: { llm_requests?: number; total_tokens?: number }) => Promise<void>;
+  onAuthorize: (
+    allowances: { llm_requests?: number; total_tokens?: number },
+    autoResume: boolean
+  ) => Promise<void>;
 }
 
 function formatCompactTokens(value: number): string {
@@ -29,6 +33,7 @@ const PRESETS = [
 export function BudgetRingPopover({
   summary,
   workerLive,
+  taskStatus,
   busy,
   onAuthorize,
 }: BudgetRingPopoverProps) {
@@ -36,9 +41,25 @@ export function BudgetRingPopover({
   const [hovered, setHovered] = useState(false);
   const [addTurns, setAddTurns] = useState('15');
   const [addTokens, setAddTokens] = useState('600000');
+  const [popoverPos, setPopoverPos] = useState<{ left: number; bottom: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const open = pinned || hovered;
+
+  useEffect(() => {
+    if (!open) return;
+    const updatePos = () => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = 288;
+      const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
+      const bottom = Math.max(12, window.innerHeight - rect.top + 8);
+      setPopoverPos({ left, bottom });
+    };
+    updatePos();
+    window.addEventListener('resize', updatePos);
+    return () => window.removeEventListener('resize', updatePos);
+  }, [open]);
 
   useEffect(() => {
     if (!pinned) return;
@@ -65,8 +86,18 @@ export function BudgetRingPopover({
 
   const tokenPct = tokenLimit && tokenLimit > 0 ? Math.min(100, Math.round((tokenUsed / tokenLimit) * 100)) : 0;
   const callsPct = llmLimit && llmLimit > 0 ? Math.min(100, Math.round((callsUsed / llmLimit) * 100)) : 0;
-  const tokenRemaining = tokenLimit !== null ? Math.max(0, tokenLimit - tokenUsed) : null;
-  const callsRemaining = llmLimit !== null ? Math.max(0, llmLimit - callsUsed) : null;
+  const tokenRemaining =
+    summary.tokenRemaining !== null
+      ? summary.tokenRemaining
+      : tokenLimit !== null
+        ? Math.max(0, tokenLimit - tokenUsed)
+        : null;
+  const callsRemaining =
+    summary.llmRemaining !== null
+      ? summary.llmRemaining
+      : llmLimit !== null
+        ? Math.max(0, llmLimit - callsUsed)
+        : null;
 
   const maxPct = Math.max(tokenPct, callsPct);
   const exhausted =
@@ -93,7 +124,7 @@ export function BudgetRingPopover({
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - Math.max(0.04, maxPct / 100));
 
-  const submitDelta = async (deltaTurns: number, deltaTokens: number) => {
+  const submitDelta = async (deltaTurns: number, deltaTokens: number, autoResume: boolean) => {
     const allowances: { llm_requests?: number; total_tokens?: number } = {};
     if (deltaTurns > 0) {
       allowances.llm_requests = (callsRemaining ?? 0) + deltaTurns;
@@ -102,15 +133,21 @@ export function BudgetRingPopover({
       allowances.total_tokens = (tokenRemaining ?? 0) + deltaTokens;
     }
     if (!allowances.llm_requests && !allowances.total_tokens) return;
-    await onAuthorize(allowances);
+    await onAuthorize(allowances, autoResume);
     setPinned(false);
   };
 
-  const handleCustomSubmit = async () => {
+  const handleCustomSubmit = async (autoResume: boolean) => {
     const t = parseInt(addTurns, 10);
     const tok = parseInt(addTokens, 10);
-    await submitDelta(Number.isNaN(t) ? 0 : Math.max(0, t), Number.isNaN(tok) ? 0 : Math.max(0, tok));
+    await submitDelta(
+      Number.isNaN(t) ? 0 : Math.max(0, t),
+      Number.isNaN(tok) ? 0 : Math.max(0, tok),
+      autoResume
+    );
   };
+
+  const defaultAutoResume = exhausted && taskStatus === 'paused';
 
   return (
     <div
@@ -154,10 +191,12 @@ export function BudgetRingPopover({
         </svg>
       </button>
 
-      {open && (
+      {open && popoverPos && (
         <div
-          className="absolute bottom-full right-0 z-40 mb-2 w-[288px] rounded-2xl border p-3.5 shadow-xl"
+          className="fixed z-50 w-[288px] rounded-2xl border p-3.5 shadow-2xl"
           style={{
+            left: `${popoverPos.left}px`,
+            bottom: `${popoverPos.bottom}px`,
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-strong)',
             color: 'var(--text-primary)',
@@ -245,7 +284,11 @@ export function BudgetRingPopover({
                   key={p.label}
                   type="button"
                   disabled={busy || workerLive}
-                  onClick={() => void submitDelta(p.turns, p.tokens)}
+                  onClick={() => {
+                    setAddTurns(String(p.turns));
+                    setAddTokens(String(p.tokens));
+                    setPinned(true);
+                  }}
                   className="rounded-lg border px-2 py-1 text-[11px] font-mono transition-colors hover:opacity-90 disabled:opacity-40 cursor-pointer"
                   style={{
                     borderColor: 'var(--border-subtle)',
@@ -293,16 +336,36 @@ export function BudgetRingPopover({
               </label>
             </div>
 
-            <button
-              type="button"
-              disabled={busy || workerLive}
-              onClick={() => void handleCustomSubmit()}
-              className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-[12px] font-medium disabled:opacity-40 cursor-pointer"
-              style={{ backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)' }}
-            >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-              <span>{exhausted ? '追加额度并继续' : '确认追加额度'}</span>
-            </button>
+            <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={busy || workerLive}
+                onClick={() => void handleCustomSubmit(false)}
+                className="inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11.5px] font-medium disabled:opacity-40 cursor-pointer"
+                style={
+                  !defaultAutoResume
+                    ? { backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)', borderColor: 'transparent' }
+                    : { borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-app)', color: 'var(--text-primary)' }
+                }
+              >
+                {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+                <span>仅追加额度</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy || workerLive}
+                onClick={() => void handleCustomSubmit(true)}
+                className="inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11.5px] font-medium disabled:opacity-40 cursor-pointer"
+                style={
+                  defaultAutoResume
+                    ? { backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-fg)', borderColor: 'transparent' }
+                    : { borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-app)', color: 'var(--text-primary)' }
+                }
+              >
+                {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+                <span>追加并继续</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

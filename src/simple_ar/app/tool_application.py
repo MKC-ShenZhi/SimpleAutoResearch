@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from simple_ar.core.budget import BudgetError, BudgetLedger, completed_llm_usage_is_accounted
+from simple_ar.core.payload_sanitize import parse_tool_json_object
 from simple_ar.app.task_view import history_observation, saved_work_connection
 from simple_ar.core.working_context import history_view, input_capacity, RECEIPT_SUPPLY_POLICIES, TURN_SUPPLY_POLICY
 from simple_ar.core.capabilities import ArtifactRef, ArtifactStore, AttemptManifest, CapabilityContext, CapabilityRegistry, CapabilityResult
@@ -143,7 +144,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
         from simple_ar.app.professional_conversation import NATIVE_HISTORY_POLICY
         if config.get('native_history_policy') not in (None, NATIVE_HISTORY_POLICY):
             raise ValueError('Unsupported saved native history policy')
-        if config.get('document_context_policy') not in (None, 'working.v1', 'working.v2', 'working.v3', 'working.v4'):
+        if config.get('document_context_policy') not in (None, 'working.v4'):
             raise ValueError('Unsupported saved document context policy')
         if config.get('scientific_condition_reuse') not in (None, 'unchanged.v1'):
             raise ValueError('Unsupported saved scientific condition reuse policy')
@@ -167,14 +168,14 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
             raise ValueError('Unsupported saved working memory; no silent migration')
         if config.get('native_supply_policy') is not None and config['native_supply_policy'] not in RECEIPT_SUPPLY_POLICIES:
             raise ValueError('Unsupported saved native material supply policy')
-        if config.get('context_checkpoint_policy') not in {None, 'economic.v1', 'economic.v2', 'economic.v3'}:
-            raise ValueError('Unsupported saved context checkpoint policy')
+        if config.get('context_checkpoint_policy') not in {None, 'economic.v3'}:
+            raise ValueError('Unsupported saved context checkpoint policy (retired in v2.12; start a new task or reuse artifacts via --from-session)')
         if config.get('work_method') is not None and config['work_method'] not in NATIVE_WORK_METHODS:
             raise ValueError('Unsupported saved professional working method')
         if config.get('work_method') and (config.get('memory_protocol') != 'journal.v1'
                 or config.get('context_checkpoint_policy') != 'economic.v3'):
             raise ValueError('Goal working method requires the shared working journal')
-        if config.get('inspection_material_policy') not in (None, 'operations.v1', 'operations.v2', 'operations.v3'):
+        if config.get('inspection_material_policy') not in (None, 'operations.v1', 'operations.v3'):
             raise ValueError('Unsupported saved inspection material policy')
         if config.get('inspection_material_policy') and config.get('work_method') != GOAL_WORK_METHOD:
             raise ValueError('Inspection work observations require the goal working contract')
@@ -186,7 +187,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
         if config.get('memory_protocol') and (config.get('context_protocol') != 'working.v4'
                 or config.get('professional_operations') not in RETAINED_PROFESSIONAL_CONTRACTS):
             raise ValueError('Journal continuity requires the saved shared native work context')
-        if config.get('delivery_review_protocol') not in {None, 'task.v1', 'task.v2', 'task.v3', 'task.v4', 'task.v5'}:
+        if config.get('delivery_review_protocol') not in {None, 'task.v5'}:
             raise ValueError('Unsupported saved delivery review protocol; no silent migration')
         if config.get('delivery_review_selection') not in {None, *MODEL_REVIEW_SELECTIONS}:
             raise ValueError('Unsupported saved delivery review selection')
@@ -200,16 +201,16 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
         if ('independent_review_required' in config
                 and (type(config['independent_review_required']) is not bool
                      or config['independent_review_required'] and config.get('delivery_review_protocol')
-                         not in {'task.v3', 'task.v4', 'task.v5'})):
+                         != 'task.v5')):
             raise ValueError('The required review needs the shared whole-delivery review contract')
         if (config.get('candidate_review_protocol') not in {None, 'candidate.v1'}
                 or config.get('candidate_review_protocol') is not None and (
                     config.get('work_method') != GOAL_WORK_METHOD
                     or config.get('delivery_review_protocol') != 'task.v5')):
             raise ValueError('Unsupported saved candidate review request contract; no silent migration')
-        if config.get('inspection_coverage_policy') not in {None, 'offered.v1', 'offered.v2'}:
+        if config.get('inspection_coverage_policy') not in {None, 'offered.v2'}:
             raise ValueError('Unsupported saved inspection coverage policy; no silent migration')
-        if config.get('working_set_policy') not in {None, 'recent.v3', 'recent.v4', 'recent.v5', 'recent.v6'}:
+        if config.get('working_set_policy') not in {None, 'recent.v4', 'recent.v6'}:
             raise ValueError('Unsupported saved working set policy')
         if config.get('action_offer_policy') not in {None, 'observed_edit.v1'}:
             raise ValueError('Unsupported saved action offer policy')
@@ -219,9 +220,9 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
             raise ValueError('Unsupported saved inspection finding policy; no silent migration')
         if (config.get('inspection_finding_policy') == 'linked.v1'
                 and (config.get('inspection_coverage_policy') != 'offered.v2'
-                     or config.get('delivery_review_protocol') not in {'task.v3', 'task.v4', 'task.v5'})):
+                     or config.get('delivery_review_protocol') != 'task.v5')):
             raise ValueError('Linked findings require shared inspection and delivery review')
-        if (config.get('inspection_coverage_policy') in {'offered.v1', 'offered.v2'}
+        if (config.get('inspection_coverage_policy') == 'offered.v2'
                 and (config.get('inspection_protocol') != 'subjects.v3'
                      or config.get('inspection_execution_protocol') not in {'shared.v1', 'shared.v2'})):
             raise ValueError('Offered inspection coverage requires the shared subject inspection contract')
@@ -319,7 +320,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                                current_request: bool = True, request_count: int = 1, contract_current: bool = True,
                                review_record: str | None = None) -> dict:
         try:
-            arguments = json.loads(call['function']['arguments'])
+            arguments = parse_tool_json_object(call['function']['arguments'])
         except (ValueError, TypeError):
             arguments = {}
         return {**payload, 'record':record, 'arguments':arguments,
@@ -544,17 +545,11 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
         schemas = [row for row in operations
             if (contract := self._completion(row['function']['name'])) is not None and contract.closing
                 and (include_compound or not contract.field)]
-        scope_exit = self.operations.scope_exit_tool() if self.operations is not None else None
-        if scope_exit is not None:
-            schemas.extend(row for row in operations if row['function']['name'] == scope_exit)
         result = []
         for original in schemas:
             schema = json.loads(json.dumps(original))
             function = schema['function']
             contract = self._completion(function['name'])
-            if function['name'] == scope_exit:
-                result.append(schema)
-                continue
             if contract.field:
                 parameters = function['parameters']
                 delivery = parameters.get('properties', {}).get(contract.field)
@@ -889,7 +884,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                 if 'returncode' not in (result.get('data') or {}):
                     continue
                 observation = {'record': 'records/' + item['result'].removeprefix('attempts/'),
-                    'arguments': json.loads(call['function']['arguments']), 'result': result}
+                    'arguments': parse_tool_json_object(call['function']['arguments']), 'result': result}
                 if all_records:
                     history.append(observation)
                     continue
@@ -1372,7 +1367,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
         # Vision does not consume the code route. Pin only its own non-secret
         # identity, retaining the existing operational compatibility rules.
         return {key: value for key, value in client.connection_binding().items()
-                if key not in {'code_route', 'writing_route'}}
+                if key not in {'code_route', 'writing_route', 'review_route'}}
 
     @staticmethod
     def _work_connection(binding: dict[str, Any], purpose: str) -> dict[str, Any]:
@@ -1444,11 +1439,11 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
     @classmethod
     def _text_client(cls, client: LLMClient, purpose: str, *, native: bool = True) -> LLMClient:
         connection = cls._work_connection(client.connection_binding(), purpose)
-        if purpose == 'code' or (purpose == 'writing' and connection.get('profile')):
+        if purpose == 'code' or (purpose in {'writing', 'review'} and connection.get('profile')):
             client = LLMClient.for_task(client=client, purpose=purpose)
         # Writer owns its text protocol, including Responses; native decisions
         # retain structured Chat history and must never silently change protocol.
-        if purpose == 'writing' and not native:
+        if purpose in {'writing', 'review'} and not native:
             return client
         if client._settings.api_mode != "chat":
             raise ValueError("Native tools require the saved Chat protocol; no protocol fallback")
@@ -1686,7 +1681,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                 memory_refs = self._compact_work(context, client, cutoff,
                     decision_tokens=decision_tokens, additional_protection=True, selected_turns=omitted,
                     **({'economic_floor':selection['required_input_tokens']}
-                       if self.state['config'].get('context_checkpoint_policy') in {'economic.v2', 'economic.v3'}
+                       if self.state['config'].get('context_checkpoint_policy') == 'economic.v3'
                           and selection.get('economical_compaction', False) else {}))
             if inspection is not None:
                 inspection.clear_presentation_scope()
@@ -1716,7 +1711,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                     {'llm_requests':1, 'total_tokens':conversation.tokens(value)}
                     if operation_exit else self._completion_floor(client, value.messages)),
                 checkpoint=None if ((self.state.get('pending') or {}).get('skip_memory_checkpoint')
-                    or not journal and self.state['config'].get('context_protocol') != 'working.v1') else checkpoint,
+                    or not journal) else checkpoint,
                 closing_enabled=operation_exit or self.state['config'].get('completion_policy') == 'closing_decision.v2',
                 exit_first=operation_exit or integrated,
                 continue_allowed=self._can_request(2) and (
@@ -1845,7 +1840,10 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                 context.store, payload, name=call['function']['name']),
                 provenance={'native_result_sha256': native_result_digest(payload)} if not recovering else {})
         try:
-            arguments = json.loads(call["function"]["arguments"])
+            from simple_ar.core.payload_sanitize import parse_tool_json_object
+
+            raw_args = call["function"]["arguments"]
+            arguments = parse_tool_json_object(raw_args)
             if not isinstance(arguments, dict):
                 raise ValueError("Tool arguments must be an object")
             if (self.operations is None and call['function']['name'] == 'prepare_implementation'
@@ -2123,13 +2121,13 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                     if not store.exists('professional_receipt.json'):
                         raise ValueError('Professional work receipt is missing; no replay')
                     function = pending['call']['function']
-                    retained = self.operations.work.call(function['name'], json.loads(function['arguments']), identity=identity)
+                    retained = self.operations.work.call(function['name'], parse_tool_json_object(function['arguments']), identity=identity)
                     if retained.model_dump(mode='json') != store.read_json('native_result.json'):
                         raise ValueError('Professional work differs from its retained candidate or request; no replay')
                 elif not confirmed and (owner := self.gateway.session_owner(
                         pending.get('call', {}).get('function', {}).get('name', ''))) is not None:
                     observed = owner.execute_tool(pending['call']['function']['name'], CapabilityContext(store, existing),
-                        json.loads(pending['call']['function']['arguments']),
+                        parse_tool_json_object(pending['call']['function']['arguments']),
                         approval=pending.get('execution_approval') or pending.get('implementation_approval'))
                     if store.read_json('native_result.json') != self._bind_delivery(
                             pending['call'], observed.model_dump(mode='json'), store):
@@ -2397,10 +2395,15 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                     if self.session.manifest.status == 'paused' and (active is None or not any(
                             a.attempt_id == active['attempt'] and a.status == 'running' for a in attempts)):
                         self.session.continue_with_revision('Resume pending work without resetting its budget')
-                with llm_call_stop_scope(should_stop):
-                    self._run(approved_execution, approve, progress, should_stop, remember_execution, resumed=resumed)
-                    if finish_declared_work and self._queue_declared_completion(should_stop):
-                        self._run('', None, progress, should_stop)
+                previous_process_progress = getattr(self.workspace, 'process_progress', None)
+                self.workspace.process_progress = progress
+                try:
+                    with llm_call_stop_scope(should_stop):
+                        self._run(approved_execution, approve, progress, should_stop, remember_execution, resumed=resumed)
+                        if finish_declared_work and self._queue_declared_completion(should_stop):
+                            self._run('', None, progress, should_stop)
+                finally:
+                    self.workspace.process_progress = previous_process_progress
             except LLMCallStopped:
                 # Preserve any budget block recorded by the attempt owner.
                 if self.session.manifest.status != 'blocked':
@@ -2448,7 +2451,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                 and (scoped or not self._offered_tool_error(call) and not self._terminal_error(call))):
             try:
                 work_blocked = (self.operations is not None and self.operations.work is not None
-                    and self.operations.work.protect_prior(name, json.loads(call['function']['arguments'])))
+                    and self.operations.work.protect_prior(name, parse_tool_json_object(call['function']['arguments'])))
                 offered = None if work_blocked else self.execution_approval(call)
                 token = offered['token'] if offered is not None else None
             except (ValueError, TypeError, KeyError, OSError):
@@ -2461,7 +2464,7 @@ class ToolApplication(_ToolConfigMixin, _ToolMemoryMixin, _ToolLegacyMixin, _Too
                 binding = {key: value for key, value in offered['binding'].items() if key != 'call'}
                 if name == 'export_report' or (binding.get('artifacts') or {}).get('inputs'):
                     grant = self.workspace.approval_digest({
-                        'name': name, 'arguments': json.loads(call['function']['arguments']), 'binding': binding})
+                        'name': name, 'arguments': parse_tool_json_object(call['function']['arguments']), 'binding': binding})
             owner = self.gateway.domain_owner(name)
             scope_check = getattr(owner, 'within_task_scope', None)
             task_scope = bool(token is not None and scope_check is not None

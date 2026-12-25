@@ -16,8 +16,11 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
+import subprocess
 import sys
 import threading
+import time
 import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -39,36 +42,116 @@ def native_arguments() -> NativeTaskInputs:
     return NativeTaskInputs()
 
 
+_BLOCKED_EXTERNAL_OPEN_SUFFIXES = frozenset({
+    '.exe', '.bat', '.cmd', '.com', '.msi', '.ps1', '.vbs', '.vbe', '.js', '.jse',
+    '.wsf', '.wsh', '.scr', '.pif', '.reg', '.sh', '.bash', '.zsh', '.app',
+})
+
+
+def _open_path_in_os(target: Path, *, reveal: bool) -> None:
+    """Reveal a validated workspace path in the OS file manager or open it with the default app."""
+    resolved = target.resolve()
+    if not resolved.exists():
+        raise ValueError('目标文件或目录不存在')
+    if not reveal and resolved.is_file() and resolved.suffix.lower() in _BLOCKED_EXTERNAL_OPEN_SUFFIXES:
+        raise ValueError(f'出于安全保护，不支持直接执行 {resolved.suffix} 文件；请使用“在文件夹中显示”。')
+    if os.name == 'nt':
+        if reveal:
+            if resolved.is_dir():
+                subprocess.Popen(['explorer', str(resolved)])
+            else:
+                subprocess.Popen(['explorer', f'/select,{resolved}'])
+        else:
+            os.startfile(str(resolved))  # type: ignore[attr-defined]
+    elif sys.platform == 'darwin':
+        cmd = ['open', '-R', str(resolved)] if reveal else ['open', str(resolved)]
+        subprocess.Popen(cmd)
+    else:
+        open_target = resolved.parent if (reveal and resolved.is_file()) else resolved
+        subprocess.Popen(['xdg-open', str(open_target)])
+
+
+_REPARSE_ATTR = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+_ENV_SECRET_KEY_RE = re.compile(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL', re.I)
+_INLINE_SECRET_RE = re.compile(
+    r'(?im)(["\w-]*(?:api[_-]?key|password|secret|access_token)["\w-]*\s*[:=]\s*)[^\n,}]+'
+)
+_DATA_SECRET_KEY_RE = re.compile(r'(?i)api[_-]?key|password|secret|access_token')
+_CACHE_FRESHNESS_NS = 50_000_000  # 50 ms guard against coarse filesystem clocks
+
+
+def _env_secret_stamp() -> tuple[tuple[str, int], ...]:
+    return tuple(
+        (name, hash(value))
+        for name, value in os.environ.items()
+        if len(value) >= 6 and _ENV_SECRET_KEY_RE.search(name)
+    )
+
+
+def _stat_fingerprint(paths: list[Path]) -> tuple | None:
+    """Return a stat-based fingerprint, or None if any file changed within 50ms."""
+    now_ns = time.time_ns()
+    items: list[tuple] = []
+    for path in paths:
+        key = str(path)
+        try:
+            st = os.stat(path)
+        except OSError:
+            items.append((key, None))
+            continue
+        if abs(now_ns - st.st_mtime_ns) < _CACHE_FRESHNESS_NS:
+            return None
+        items.append((key, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino))
+    return tuple(items)
+
+
 def bounded(path: Path, root: Path) -> Path:
     """Reject links (including junctions and linked ancestors), not just escapes."""
     path, root = Path(os.path.abspath(path)), Path(os.path.abspath(root))
     if not path.is_relative_to(root):
         raise ValueError('Outside explicitly granted root')
     for part in (path, *path.parents):
-        if part.is_symlink() or getattr(part, 'is_junction', lambda: False)():
+        try:
+            st = os.lstat(part)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
             raise ValueError('Linked paths are not available')
+        if _REPARSE_ATTR and (getattr(st, 'st_file_attributes', 0) & _REPARSE_ATTR):
+            if getattr(part, 'is_junction', lambda: False)():
+                raise ValueError('Linked paths are not available')
     if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError('Outside explicitly granted root')
     return path
 
 
-def public_text(text: str) -> str:
+def _env_secret_values() -> tuple[str, ...]:
+    return tuple(
+        value
+        for name, value in os.environ.items()
+        if len(value) >= 6 and _ENV_SECRET_KEY_RE.search(name)
+    )
+
+
+def public_text(text: str, *, _secrets: tuple[str, ...] | None = None) -> str:
     # Never serialize runtime configuration/exception objects. Also mask known
     # environment credentials in user-authored records and source previews.
-    for name, value in os.environ.items():
-        if len(value) >= 6 and re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL', name, re.I):
+    secrets_list = _env_secret_values() if _secrets is None else _secrets
+    for value in secrets_list:
+        if value in text:
             text = text.replace(value, '[redacted]')
-    return re.sub(r'(?im)(["\w-]*(?:api[_-]?key|password|secret|access_token)["\w-]*\s*[:=]\s*)[^\n,}]+',
-                  r'\1"[redacted]"', text)
+    return _INLINE_SECRET_RE.sub(r'\1"[redacted]"', text)
 
 
-def public_data(value):
+def public_data(value, *, _secrets: tuple[str, ...] | None = None):
+    secrets_list = _env_secret_values() if _secrets is None else _secrets
     if isinstance(value, dict):
-        return {key: ('[redacted]' if re.search(r'(?i)api[_-]?key|password|secret|access_token', key)
-                      else public_data(item)) for key, item in value.items()}
+        return {key: ('[redacted]' if (not key.lower().endswith('_env')
+                                      and _DATA_SECRET_KEY_RE.search(key))
+                      else public_data(item, _secrets=secrets_list)) for key, item in value.items()}
     if isinstance(value, list):
-        return [public_data(item) for item in value]
-    return public_text(value) if isinstance(value, str) else value
+        return [public_data(item, _secrets=secrets_list) for item in value]
+    return public_text(value, _secrets=secrets_list) if isinstance(value, str) else value
 
 
 class Workspace:
@@ -81,7 +164,13 @@ class Workspace:
         self.tasks.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.workers: dict[str, tuple[threading.Thread, threading.Event]] = {}
+        from simple_ar.app.worker_pool import SessionWorkerPool
+        self.pool = SessionWorkerPool(self.lock, self.workers, max_concurrent=4)
         self.errors: dict[str, str] = {}
+        self.live_progress: dict[str, dict[str, Any]] = {}
+        self._telemetry_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._snapshot_cache: dict[str, tuple[tuple, list[Path], dict[str, Any]]] = {}
+        self._delivery_cache: dict[str, tuple[tuple, list[Path], dict[str, Any]]] = {}
         self.auto_approve: set[str] = set()
         self.creation_key = secrets.token_bytes(32)
 
@@ -163,8 +252,23 @@ class Workspace:
             path=str(path),
             catalog_sha256=hashlib.sha256(raw).hexdigest(),
             default_text=default_text,
+            routes=dict(catalog.routes) if catalog else {},
             profiles=items,
         )
+
+    def save_model_routes(self, data: dict) -> dict:
+        from simple_ar.integrations.model_settings import read_settings, save_routes, settings_path
+
+        path = settings_path()
+        raw, _ = read_settings(path)
+        expected_sha = data.get('catalog_sha256')
+        if expected_sha and hashlib.sha256(raw).hexdigest() != expected_sha:
+            raise ValueError('模型目录已变化，请刷新设置后重试。')
+        routes = data.get('routes')
+        if not isinstance(routes, dict):
+            raise ValueError('路由配置格式无效。')
+        save_routes(path, raw, routes=routes)
+        return dict(settings=self.model_settings(), profiles=self.profiles())
 
     def save_model_profile(self, data: dict) -> dict:
         from simple_ar.integrations.model_settings import read_settings, save_profile, settings_path
@@ -183,7 +287,19 @@ class Workspace:
             reference=str(data.get('api_key_env', '')),
             key=str(data.get('api_key', '')),
             default=bool(data.get('default', False)),
+            env_file=self.project / '.env',
         )
+        return dict(settings=self.model_settings(), profiles=self.profiles())
+
+    def delete_model_profile(self, data: dict) -> dict:
+        from simple_ar.integrations.model_settings import delete_profile, read_settings, settings_path
+
+        path = settings_path()
+        raw, _ = read_settings(path)
+        expected_sha = data.get('catalog_sha256')
+        if expected_sha and hashlib.sha256(raw).hexdigest() != expected_sha:
+            raise ValueError('模型目录已变化，请刷新设置后重试。')
+        delete_profile(path, raw, name=str(data.get('name', '')))
         return dict(settings=self.model_settings(), profiles=self.profiles())
 
     def set_models_config_path(self, data: dict) -> dict:
@@ -201,12 +317,129 @@ class Workspace:
             os.environ['SIMPLE_AR_MODELS_CONFIG'] = str(target)
         return dict(settings=self.model_settings(), profiles=self.profiles())
 
+    def vision_route_status(self) -> dict:
+        """Report whether models.toml declares a usable vision route (non-secret)."""
+        try:
+            catalog = load_model_catalog()
+            if catalog is None:
+                return {'available': False, 'profile': None, 'model': None}
+            name = catalog.routes.get('vision')
+            if not name or name not in catalog.profiles:
+                return {'available': False, 'profile': None, 'model': None}
+            profile = catalog.profiles[name]
+            if 'vision' not in profile.capabilities or not profile.has_credential():
+                return {'available': False, 'profile': name, 'model': profile.model}
+            return {'available': True, 'profile': name, 'model': profile.model}
+        except Exception:
+            return {'available': False, 'profile': None, 'model': None}
+
+    def hosts(self) -> dict:
+        """List registered remote SSH execution hosts (secret-free)."""
+        from simple_ar.runtime.hosts import HostCatalog
+
+        catalog = HostCatalog.discover(self.project)
+        return {
+            'source_path': str(catalog.source_path) if catalog.source_path else None,
+            'hosts': catalog.list_public(),
+        }
+
+    def probe_host(self, host_id: str) -> dict:
+        """Run a read-only SSH capability probe for a registered host."""
+        from simple_ar.runtime.hosts import HostCatalog
+        from simple_ar.runtime.ssh_backend import SSHRemoteBackend
+
+        profile = HostCatalog.discover(self.project).get(host_id)
+        backend = SSHRemoteBackend(profile)
+        return backend.probe().to_dict()
+
+    def host_telemetry(self, host_id: str) -> dict:
+        """Fetch a read-only GPU/host telemetry snapshot (with a short 4s per-host TTL cache)."""
+        from simple_ar.runtime.hosts import HostCatalog
+        from simple_ar.runtime.ssh_backend import SSHRemoteBackend
+
+        now = time.monotonic()
+        with self.lock:
+            cached = self._telemetry_cache.get(host_id)
+            if cached is not None and (now - cached[0]) < 4.0:
+                return dict(cached[1])
+
+        profile = HostCatalog.discover(self.project).get(host_id)
+        backend = SSHRemoteBackend(profile)
+        result = backend.telemetry().to_dict()
+        with self.lock:
+            self._telemetry_cache[host_id] = (time.monotonic(), dict(result))
+        return result
+
+    def _hosts_config_path(self) -> Path:
+        from simple_ar.runtime.hosts import HostCatalog
+
+        catalog = HostCatalog.discover(self.project)
+        if catalog.source_path is not None:
+            return catalog.source_path
+        explicit = os.environ.get('SIMPLE_AR_HOSTS_CONFIG', '').strip()
+        if explicit:
+            return Path(explicit).expanduser().resolve()
+        return (self.project / '.local' / 'hosts.toml').resolve()
+
+    def save_host_entry(self, data: dict) -> dict:
+        from simple_ar.runtime.hosts import save_host
+
+        path = self._hosts_config_path()
+        port_raw = data.get('port', 22)
+        try:
+            port = int(port_raw)
+        except (TypeError, ValueError):
+            raise ValueError('SSH 端口必须是 1-65535 的整数。') from None
+        max_pull_raw = data.get('max_pull_file_mb', 50.0)
+        try:
+            max_pull = float(max_pull_raw)
+        except (TypeError, ValueError):
+            max_pull = 50.0
+        save_host(
+            path,
+            host_id=str(data.get('host_id', '')),
+            host=str(data.get('host', '')),
+            port=port,
+            user=str(data.get('user', '')),
+            remote_root=str(data.get('remote_root', '~/simple_ar_remote')),
+            python=str(data.get('python', 'python3')),
+            identity_file=str(data.get('identity_file', '')),
+            password_env=str(data.get('password_env', '')),
+            password=str(data.get('password', '')),
+            max_pull_file_mb=max_pull,
+            env_file=self.project / '.env',
+        )
+        with self.lock:
+            self._telemetry_cache.pop(str(data.get('host_id', '')).strip(), None)
+        return self.hosts()
+
+    def delete_host_entry(self, data: dict) -> dict:
+        from simple_ar.runtime.hosts import delete_host
+
+        path = self._hosts_config_path()
+        delete_host(path, host_id=str(data.get('host_id', '')))
+        return self.hosts()
+
+    def figures(self, name: str) -> list[dict]:
+        """Discover reproducible figure bundles (image + generator script + revisions)."""
+        from simple_ar.report.figure_bundle import discover_figure_bundles
+
+        root = self.task(name)
+        return discover_figure_bundles(root)
+
+    def figure_revision_download(self, name: str, figure_path: str, version: int) -> tuple[Path, bytes]:
+        """Serve archived bytes for a specific historical figure revision."""
+        from simple_ar.report.figure_bundle import read_figure_revision_bytes
+
+        root = self.task(name)
+        return read_figure_revision_bytes(root, figure_path, version)
+
     def creation_defaults(self) -> dict:
         args = native_arguments()
         options = native_creation_options(args)
         limits = ToolApplication.creation_limits(args.max_turns, args.max_tokens, args.max_images)
         return {key: options[key] for key in ('max_turns', 'max_tokens', 'max_images',
-                    'allow_execution', 'sandbox_execution', 'allow_network', 'allow_vision',
+                    'allow_execution', 'sandbox_execution', 'sandbox_gpu', 'allow_network', 'allow_vision',
                     'independent_review_required')} | {
             key: limits[key] for key in ('process_invocations', 'process_wall_seconds')}
 
@@ -261,7 +494,9 @@ class Workspace:
                 args.reuse_version = data.get('reuse_version')
             args.allow_execution = data.get('execution') is True
             args.sandbox_execution = data.get('sandbox_execution') is True
+            args.sandbox_gpu = data.get('sandbox_gpu') is True
             args.allow_network = data.get('network') is True
+            args.allow_vision = data.get('allow_vision') is True
             args.independent_review_required = data.get('independent_review_required')
             for field, destination in (('max_turns', 'max_turns'), ('max_tokens', 'max_tokens'),
                     ('process_invocations', 'max_processes'), ('process_wall_seconds', 'max_process_seconds')):
@@ -357,15 +592,45 @@ class Workspace:
             independent_review_required=config.get('independent_review_required', False),
             limits=limits, attempts=attempts, extensions=config.get('extensions', []))
 
-    def listing(self) -> list[dict]:
+    def listing(self, *, include_timestamps: bool = False) -> list[dict]:
+        from datetime import datetime
+
         tasks, _ = discover_project_tasks(self.tasks)
         with self.lock:
             live = {name for name, (thread, _) in self.workers.items() if thread.is_alive()}
-        return [
-            dict(task=(name := '.' if task.path == self.tasks else task.path.name),
-                 topic=task.goal, status=task.status, **({'worker_live': True} if name in live else {}))
-            for task in tasks
-        ]
+        keyed: list[tuple[float, str, dict]] = []
+        for task in tasks:
+            name = '.' if task.path == self.tasks else task.path.name
+            entry: dict = dict(task=name, topic=task.goal, status=task.status)
+            if name in live:
+                entry['worker_live'] = True
+            sort_ts = 0.0
+            try:
+                manifest_path = task.path / 'session_manifest.json'
+                if manifest_path.is_file():
+                    sort_ts = max(sort_ts, manifest_path.stat().st_mtime)
+                    manifest_data = json.loads(manifest_path.read_text(encoding='utf-8'))
+                    custom = str(manifest_data.get('display_title') or '').strip()
+                    if custom:
+                        entry['display_title'] = custom
+                    for field in ('updated_at', 'created_at'):
+                        raw_ts = manifest_data.get(field)
+                        if isinstance(raw_ts, str) and raw_ts.strip():
+                            try:
+                                parsed = datetime.fromisoformat(raw_ts.replace('Z', '+00:00'))
+                                sort_ts = max(sort_ts, parsed.timestamp())
+                            except ValueError:
+                                pass
+                actions_path = task.path / 'actions.json'
+                if actions_path.is_file():
+                    sort_ts = max(sort_ts, actions_path.stat().st_mtime)
+            except Exception:
+                pass
+            if include_timestamps and sort_ts > 0:
+                entry['updated_at'] = int(sort_ts)
+            keyed.append((sort_ts, name, entry))
+        keyed.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [entry for _, _, entry in keyed]
 
     def validate_sources(self, root: Path) -> None:
         config = self.record(root, 'actions.json')['config']
@@ -382,66 +647,104 @@ class Workspace:
             else:
                 self.read(path)
 
+    def _invalidate_task_cache(self, name: str | None) -> None:
+        if not name:
+            return
+        with self.lock:
+            self._snapshot_cache.pop(name, None)
+            self._delivery_cache.pop(name, None)
+
     def delivery(self, name: str) -> dict:
         """Original reuse owner checks bytes; old delivery presence is only history."""
         root = self.task(name)
+        env_stamp = _env_secret_stamp()
         with self.lock:
-            manifest = self.record(root, 'session_manifest.json')
-            state = self.record(root, 'actions.json')
-            saved = self.record(root, 'delivery.json') if (root / 'delivery.json').exists() else {}
-            result = dict(label='历史交付 / 未验证为当前请求成果', current=False,
-                          summary=saved.get('summary'), unresolved=saved.get('unresolved', []),
-                          limitations=saved.get('limitations', []), files=[])
-            from simple_ar.tools.delivery_versions import DeliveryVersions
-            try:
-                result['versions'] = [dict(number=row['version'], status=row['status'],
-                    summary=row['summary'], file_count=row['artifact_count'],
-                    origin=dict(from_session=str(root), reuse_version=row['version'], reuse=['artifacts']))
-                    for row in DeliveryVersions(root, authorize=lambda path: bounded(path, root)).catalog()]
-            except (OSError, ValueError, KeyError, TypeError):
-                result['versions'] = []
             worker = self.workers.get(name)
-            if worker and worker[0].is_alive() or current_delivery_turn(manifest, state) is None:
-                return result
-            try:
-                for directory in ('workspace', 'evidence'):
-                    if not bounded(root / directory, root).is_dir():
-                        return result
-                def admit(path):
-                    if path.is_relative_to(root):
-                        return bounded(path, root)
-                    return self.read(path)
-                reader = RetainedDelivery(root, authorize=admit)
-                groups = reader.reusable_materials()
-                files, unavailable = [], set()
-                for group, paths in groups.items():
-                    for path in paths:
-                        for mount in ('workspace', 'evidence'):
-                            if path.is_relative_to(root / mount):
-                                relative = path.relative_to(root / mount).as_posix()
-                                try:
-                                    self.file(name, mount, relative)
-                                except ValueError:
-                                    # The native owner already checked every
-                                    # delivered byte. HTTP preview policy is a
-                                    # separate, narrower display capability.
-                                    unavailable.add(path)
-                                    break
-                                files.append(dict(group=group, mount=mount, path=relative, name=path.name))
-                                break
-                if (self.record(root, 'session_manifest.json') != manifest
-                        or self.record(root, 'actions.json') != state):
-                    return result
-                result.update(current=True, label='当前可复用交付（原 owner 核查；不认证科研质量）',
-                              files=files, unavailable_file_count=len(unavailable))
-                from simple_ar.tools.delivery_review import recorded_delivery_review
-                try:
-                    result['review'] = recorded_delivery_review(reader)
-                except (OSError, ValueError, KeyError, TypeError):
-                    result['review_notice'] = '检查意见记录不可核对；不推断检查结果。'
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                result['diagnostic'] = public_text(str(exc))
+            live = bool(worker and worker[0].is_alive())
+            cached = self._delivery_cache.get(name)
+        if cached is not None:
+            cached_key, tracked_paths, cached_result = cached
+            fp = _stat_fingerprint(tracked_paths)
+            if fp is not None and (live, env_stamp, fp) == cached_key:
+                return dict(cached_result)
+
+        manifest = self.record(root, 'session_manifest.json')
+        state = self.record(root, 'actions.json')
+        saved = self.record(root, 'delivery.json') if (root / 'delivery.json').exists() else {}
+        result = dict(label='历史交付 / 未验证为当前请求成果', current=False,
+                      summary=saved.get('summary'), unresolved=saved.get('unresolved', []),
+                      limitations=saved.get('limitations', []), files=[])
+        from simple_ar.tools.delivery_versions import DeliveryVersions
+        try:
+            result['versions'] = [dict(number=row['version'], status=row['status'],
+                summary=row['summary'], file_count=row['artifact_count'],
+                origin=dict(from_session=str(root), reuse_version=row['version'], reuse=['artifacts']))
+                for row in DeliveryVersions(root, authorize=lambda path: bounded(path, root)).catalog()]
+        except (OSError, ValueError, KeyError, TypeError):
+            result['versions'] = []
+        tracked_paths = [
+            root / 'session_manifest.json',
+            root / 'actions.json',
+            root / 'delivery.json',
+            root / 'workspace',
+            root / 'evidence',
+        ]
+        if live or current_delivery_turn(manifest, state) is None:
+            fp = _stat_fingerprint(tracked_paths)
+            if fp is not None:
+                with self.lock:
+                    self._delivery_cache[name] = ((live, env_stamp, fp), tracked_paths, dict(result))
             return result
+        try:
+            for directory in ('workspace', 'evidence'):
+                if not bounded(root / directory, root).is_dir():
+                    return result
+            def admit(path):
+                if path.is_relative_to(root):
+                    return bounded(path, root)
+                return self.read(path)
+            reader = RetainedDelivery(root, authorize=admit)
+            groups = reader.reusable_materials()
+            files, unavailable = [], set()
+            for group, paths in groups.items():
+                for path in paths:
+                    for mount in ('workspace', 'evidence'):
+                        if path.is_relative_to(root / mount):
+                            relative = path.relative_to(root / mount).as_posix()
+                            try:
+                                resolved_file = self.file(name, mount, relative)
+                            except ValueError:
+                                # The native owner already checked every
+                                # delivered byte. HTTP preview policy is a
+                                # separate, narrower display capability.
+                                unavailable.add(path)
+                                break
+                            tracked_paths.append(resolved_file)
+                            files.append(dict(group=group, mount=mount, path=relative, name=path.name))
+                            break
+            with self.lock:
+                worker_after = self.workers.get(name)
+                live_after = bool(worker_after and worker_after[0].is_alive())
+            if (live_after
+                    or self.record(root, 'session_manifest.json') != manifest
+                    or self.record(root, 'actions.json') != state):
+                return result
+            result.update(current=True, label='当前可复用交付（原 owner 核查；不认证科研质量）',
+                          files=files, unavailable_file_count=len(unavailable))
+            from simple_ar.tools.delivery_review import recorded_delivery_review
+            try:
+                result['review'] = recorded_delivery_review(reader)
+            except (OSError, ValueError, KeyError, TypeError):
+                result['review_notice'] = '检查意见记录不可核对；不推断检查结果。'
+            from simple_ar.report.verification_badge import collect_verification_badges
+            result['verification_badges'] = collect_verification_badges(root)
+            fp = _stat_fingerprint(tracked_paths)
+            if fp is not None:
+                with self.lock:
+                    self._delivery_cache[name] = ((live, env_stamp, fp), tracked_paths, dict(result))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            result['diagnostic'] = public_text(str(exc))
+        return result
 
     def task_view(self, root: Path) -> dict:
         """Supply UI read grants; the app layer owns saved-task interpretation."""
@@ -455,26 +758,67 @@ class Workspace:
             authorize_execution=admit_execution, native_recipe=ToolApplication.RECIPE)
 
     def snapshot(self, name: str) -> dict:
-        view = self.task_view(self.task(name))
-        source_access = {}
-        for mount in view.get('sources', []):
-            try:
-                self.file(name, mount, '')
-                source_access[mount] = True
-            except (OSError, ValueError, KeyError):
-                source_access[mount] = False
+        root = self.task(name)
+        env_stamp = _env_secret_stamp()
         with self.lock:
             worker = self.workers.get(name)
             live = bool(worker and worker[0].is_alive())
             stopping = bool(live and worker[1].is_set())
             error = self.errors.get(name)
+            live_progress = dict(self.live_progress[name]) if live and name in self.live_progress else None
             local_workers = [task for task, (thread, _) in self.workers.items() if thread.is_alive()]
             auto_approve = name in self.auto_approve
+            cached = self._snapshot_cache.get(name)
+        live_fields = dict(
+            task=name,
+            mode='live execution' if live else 'saved results browser',
+            worker_live=live,
+            stop_requested=stopping,
+            worker_error=error,
+            live_progress=live_progress,
+            local_workers=local_workers,
+            auto_approve=auto_approve,
+        )
+        if cached is not None:
+            cached_key, tracked_paths, base_payload = cached
+            fp = _stat_fingerprint(tracked_paths)
+            if fp is not None and (env_stamp, fp) == cached_key:
+                return dict(base_payload, **live_fields)
+
+        view = self.task_view(root)
+        source_access = {}
+        tracked_paths = [
+            root / 'session_manifest.json',
+            root / 'actions.json',
+            root / 'budget_ledger.json',
+            root / 'delivery.json',
+            root / 'tools' / 'submissions' / 'feedback.json',
+            root / 'workspace',
+            root / 'evidence',
+        ]
+        for mount in view.get('sources', []):
+            try:
+                src_path = self.file(name, mount, '')
+                source_access[mount] = True
+                tracked_paths.append(src_path)
+            except (OSError, ValueError, KeyError):
+                source_access[mount] = False
         replies = []
+        timeline = []
+        execution_host = None
         try:
-            root = self.task(name)
             state = self.record(root, 'actions.json')
-            for idx, turn in enumerate(state.get('turns', [])):
+            raw_host = (state.get('config') or {}).get('execution_host')
+            if isinstance(raw_host, str) and raw_host.strip():
+                execution_host = raw_host.strip()
+            from simple_ar.app.timeline import project_timeline
+
+            timeline = project_timeline(
+                root, state, sanitize=public_text, execution_host=execution_host
+            )
+            turns = state.get('turns', [])
+            for idx in range(len(turns) - 1, -1, -1):
+                turn = turns[idx]
                 reply_ref = turn.get('reply')
                 if not reply_ref:
                     continue
@@ -488,13 +832,26 @@ class Workspace:
                         request_count=turn.get('request_count', 1),
                         content=public_text(content[:32768]),
                     ))
-            replies = replies[-16:]
+                    if len(replies) >= 16:
+                        break
+            replies.reverse()
         except Exception:
             replies = []
-        return dict(view, task=name, source_access=source_access,
-            mode='live execution' if live else 'saved results browser',
-            worker_live=live, stop_requested=stopping, worker_error=error,
-            local_workers=local_workers, auto_approve=auto_approve, replies=replies)
+        base_payload = dict(
+            view,
+            source_access=source_access,
+            execution_host=execution_host,
+            replies=replies,
+            timeline=timeline,
+        )
+        # Never cache snapshots with an active pending/approval proposal because
+        # approval tokens bind to external input/script bytes inside mounted roots.
+        if view.get('pending') is None and view.get('approval') is None:
+            fp = _stat_fingerprint(tracked_paths)
+            if fp is not None:
+                with self.lock:
+                    self._snapshot_cache[name] = ((env_stamp, fp), tracked_paths, base_payload)
+        return dict(base_payload, **live_fields)
 
     def file(self, name: str, mount: str, relative: str) -> Path:
         root = self.task(name)
@@ -546,10 +903,44 @@ class Workspace:
     def mutate(self, data: dict) -> dict:
         op = data['op']
         name = data.get('task', '')
+        try:
+            return self._mutate_impl(data)
+        finally:
+            if name and op not in {'reveal_file', 'open_file_external', 'resolve_file_path', 'preview_create'}:
+                self._invalidate_task_cache(name)
+
+    def _mutate_impl(self, data: dict) -> dict:
+        op = data['op']
+        name = data.get('task', '')
         if op == 'save_model_profile':
             return self.save_model_profile(data)
+        if op == 'delete_model_profile':
+            return self.delete_model_profile(data)
+        if op == 'save_model_routes':
+            return self.save_model_routes(data)
         if op == 'set_models_config_path':
             return self.set_models_config_path(data)
+        if op == 'save_host':
+            return self.save_host_entry(data)
+        if op == 'delete_host':
+            return self.delete_host_entry(data)
+        if op == 'rename_task':
+            from simple_ar.core.artifacts import read_json, write_json
+
+            root = self.task(name)
+            manifest_path = root / 'session_manifest.json'
+            if not manifest_path.is_file():
+                raise ValueError('目标不是有效的会话目录。')
+            title = str(data.get('title') or '').strip()
+            if len(title) > 120:
+                raise ValueError('会话标题不能超过 120 个字符。')
+            manifest = read_json(manifest_path)
+            if title:
+                manifest['display_title'] = title
+            else:
+                manifest.pop('display_title', None)
+            write_json(manifest_path, manifest)
+            return {'task': name, 'display_title': title or None}
         if op == 'set_auto_approve':
             root = self.task(name)
             enabled = data.get('auto_approve') is True
@@ -587,16 +978,17 @@ class Workspace:
         if op == 'grant_access':
             root = self.task(name)
             with self.lock:
-                if any(t.is_alive() for t, _ in self.workers.values()):
-                    raise ValueError('任务正在运行，请先暂停再调整权限。')
+                self.pool.ensure_can_mutate(name)
                 self.validate_sources(root)
                 changes = {}
                 if data.get('allow_execution') is True:
                     changes['allow_execution'] = True
                 if data.get('allow_network') is True:
                     changes['allow_network'] = True
+                if data.get('allow_vision') is True:
+                    changes['allow_vision'] = True
                 if not changes:
-                    raise ValueError('请选择要授予的权限（允许执行或联网检索）。')
+                    raise ValueError('请选择要授予的权限（允许执行、联网检索或自动审图）。')
                 ToolApplication.load(root).supply(
                     supply_id=str(data.get('supply_id') or secrets.token_hex(8)),
                     reason='用户在桌面工作台授予会话权限',
@@ -605,6 +997,55 @@ class Workspace:
                 if data.get('auto_approve') is True:
                     self.auto_approve.add(name)
             return {'task': name, 'granted': sorted(changes)}
+        if op == 'revise_figure':
+            from simple_ar.report.figure_bundle import (
+                build_figure_revision_feedback,
+                discover_figure_bundles,
+                snapshot_figure_revision,
+            )
+
+            root = self.task(name)
+            figure_path = str(data.get('figure') or '').strip()
+            items = data.get('items')
+            if not figure_path or not isinstance(items, list) or not items:
+                raise ValueError('请提供目标图表路径及至少一条修订意见。')
+            bundles = discover_figure_bundles(root)
+            matched = next((b for b in bundles if b['path'] == figure_path or f"workspace/{b['path']}" == figure_path), None)
+            generator_script = matched['generator_script'] if matched else data.get('generator_script')
+            snapshot_entry = snapshot_figure_revision(
+                root, figure_path, note='; '.join(str(it.get('note', '')).strip() for it in items[:3])
+            )
+            feedback_text = build_figure_revision_feedback(
+                figure_path,
+                generator_script=generator_script,
+                items=items,
+            )
+            submission_id = str(data.get('submission_id') or f'figrev-{secrets.token_hex(6)}')
+            for path in ('session_manifest.json', 'actions.json',
+                         'tools/submissions/feedback.json', 'tools/submissions/.feedback.lock'):
+                bounded(root / path, root)
+            receipt = ToolApplication.submit_feedback(
+                root,
+                submission_id=submission_id,
+                feedback=feedback_text,
+                independent_review_required=data.get('independent_review_required'),
+            )
+            result = {
+                'task': name,
+                'figure': figure_path,
+                'archived_revision': snapshot_entry,
+                'submission': receipt,
+                'message': f"已归档当前版本为 v{snapshot_entry['version']} 并提交图表修订请求",
+            }
+            with self.lock:
+                if receipt['status'] != 'applied' and not self.pool.is_live(name) and self.pool.live_count() < self.pool.max_concurrent:
+                    try:
+                        self.validate_sources(root)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass
+                    else:
+                        self.dispatch(name, root, {'submission_id': submission_id})
+            return result
         if op == 'feedback':
             root = self.task(name)
             for path in ('session_manifest.json', 'actions.json',
@@ -615,30 +1056,49 @@ class Workspace:
             receipt = ToolApplication.submit_feedback(root, submission_id=data['submission_id'],
                 feedback=data['feedback'], independent_review_required=data.get('independent_review_required'))
             result = {'task': name, 'submission': receipt,
-                'message': 'Feedback received; adoption remains pending at a safe action boundary'}
+                'message': '意见已加入排队，当前步骤完成后将立即采纳'}
             with self.lock:
                 if receipt['status'] == 'applied':
-                    result['message'] = 'Feedback was already adopted; no duplicate execution dispatched'
-                elif any(thread.is_alive() for thread, _ in self.workers.values()):
-                    result['message'] += '; use resume if this task has no active worker'
+                    result['message'] = '该意见已被采纳，无需重复提交'
+                elif self.pool.is_live(name):
+                    result['message'] = '意见已加入排队，当前步骤完成后将立即采纳'
+                elif self.pool.live_count() >= self.pool.max_concurrent:
+                    result['message'] = '意见已保存，但当前已达最大并行任务数，稍后可手动点击继续'
                 else:
                     try:
                         self.validate_sources(root)
                     except (OSError, ValueError, KeyError, TypeError):
-                        result['message'] += '; restore launch read grants before resuming execution'
+                        result['message'] = '意见已保存；请先恢复原始目录授权后再继续执行'
                     else:
                         self.dispatch(name, root, {'submission_id': data['submission_id']})
+                        result['message'] = '反馈已提交并继续执行'
             return result
+        if op in {'reveal_file', 'open_file_external', 'resolve_file_path'}:
+            mount = str(data.get('mount') or 'workspace').strip()
+            relative = str(data.get('path') or '').strip()
+            target = self.file(name, mount, relative)
+            if op == 'resolve_file_path':
+                return {'task': name, 'path': str(target.resolve())}
+            reveal = op == 'reveal_file'
+            _open_path_in_os(target, reveal=reveal)
+            return {
+                'task': name,
+                'path': str(target.resolve()),
+                'message': '已在系统文件夹中显示' if reveal else '已使用系统默认应用打开',
+            }
         if op == 'stop':
             with self.lock:
                 worker = self.workers.get(name)
                 if not worker or not worker[0].is_alive():
                     raise ValueError('No local worker; external processes are not controlled here')
                 worker[1].set()
-            return {'message': 'Stop requested at next action boundary; provider/process not cancelled'}
+            return {'message': '已请求安全暂停，等待当前步骤完成后自动保存并暂停'}
         with self.lock:
-            if any(t.is_alive() for t, _ in self.workers.values()):
-                raise ValueError('Wait for the current local worker before mutating tasks')
+            if op in {'preview_create', 'create'}:
+                if self.pool.live_count() >= self.pool.max_concurrent:
+                    raise ValueError(f'已达到最大并行会话上限（{self.pool.max_concurrent}），请先等待或暂停一个会话。')
+            else:
+                self.pool.ensure_can_mutate(name)
             if op == 'preview_create':
                 return self.preview_creation(data)
             if op == 'create':
@@ -662,7 +1122,19 @@ class Workspace:
                     if not hmac.compare_digest(str(data.get('preview_id', '')), identity):
                         raise ValueError('Effective configuration changed; preview and confirm again')
 
+                raw_host = str(data.get('execution_host') or '').strip()
+                if raw_host:
+                    from simple_ar.runtime.hosts import HostCatalog
+
+                    HostCatalog.discover(self.project).get(raw_host)
                 ToolApplication.create(root, args.request, verify_creation=verify, **options)
+                if raw_host:
+                    from simple_ar.core.artifacts import read_json, write_json
+
+                    actions_path = root / 'actions.json'
+                    saved_actions = read_json(actions_path)
+                    saved_actions.setdefault('config', {})['execution_host'] = raw_host
+                    write_json(actions_path, saved_actions)
                 if data.get('auto_approve') is True and options.get('allow_execution'):
                     self.auto_approve.add(root.name)
                 return {'task': root.name}
@@ -692,13 +1164,73 @@ class Workspace:
                         raise ValueError(f'追加额度必须为正数：{dim}')
                     allowances[dim] = float(val) if dim == 'process_wall_seconds' else int(val)
                 auth_id = str(data.get('authorization_id') or secrets.token_hex(8))
-                reason = str(data.get('reason') or '用户在桌面工作台追加额度并继续任务').strip()
-                self.dispatch(name, root, {
-                    'resource_allowances': allowances,
-                    'authorization_id': auth_id,
-                    'authorization_reason': reason,
-                })
-                return {'task': name, 'authorized': allowances, 'message': '已追加额度并继续执行'}
+                auto_resume = data.get('auto_resume', True) is not False
+                default_reason = '用户在桌面工作台追加额度并继续任务' if auto_resume else '用户在桌面工作台仅追加剩余额度'
+                reason = str(data.get('reason') or default_reason).strip()
+                if auto_resume:
+                    self.dispatch(name, root, {
+                        'resource_allowances': allowances,
+                        'authorization_id': auth_id,
+                        'authorization_reason': reason,
+                    })
+                    return {'task': name, 'authorized': allowances, 'auto_resume': True, 'message': '已追加额度并继续执行'}
+                # Official standalone capacity grant: commits to BudgetLedger
+                # without dispatching any model or tool call.
+                ToolApplication.load(root).run(
+                    resource_allowances=allowances,
+                    authorization_id=auth_id,
+                    authorization_reason=reason,
+                    should_stop=lambda: True,
+                    progress=lambda _: None,
+                )
+                return {'task': name, 'authorized': allowances, 'auto_resume': False, 'message': '已追加剩余额度（未自动续跑，可随时发送新指令）'}
+            if op == 'reconcile_interrupted_process':
+                from simple_ar.core.artifacts import read_json as _read_json, write_json as _write_json
+                from simple_ar.core.budget import BudgetLedger
+                from simple_ar.core.process import reconcile_interrupted_process
+
+                proc_dir = root / 'tools' / 'processes'
+                if not proc_dir.is_dir():
+                    raise ValueError('未找到可恢复的中断进程记录。')
+                ledger = BudgetLedger.load(root / 'budget_ledger.json')
+                reconciled_ids: list[str] = []
+                for child in sorted(proc_dir.iterdir()):
+                    receipt_path = child / 'invocation.json'
+                    if not receipt_path.is_file():
+                        continue
+                    bounded(receipt_path, root)
+                    rec = _read_json(receipt_path)
+                    if rec.get('status') not in {'finished', 'stopped'}:
+                        reconcile_interrupted_process(
+                            receipt_path,
+                            ledger,
+                            reason='Interrupted by client shutdown; confirmed stopped by user (no replay)',
+                        )
+                        reconciled_ids.append(str(rec.get('invocation_id') or child.name))
+                if not reconciled_ids:
+                    raise ValueError('当前没有未结束的中断进程记录。')
+                manifest_path = root / 'session_manifest.json'
+                if manifest_path.is_file():
+                    manifest = _read_json(manifest_path)
+                    manifest['status_reason'] = (
+                        f"已确认中断进程已结束（未重放）：{', '.join(reconciled_ids)}"
+                    )
+                    _write_json(manifest_path, manifest)
+                auto_resume = data.get('auto_resume', True) is not False
+                if auto_resume:
+                    self.dispatch(name, root, {})
+                    return {
+                        'task': name,
+                        'reconciled': reconciled_ids,
+                        'auto_resume': True,
+                        'message': f"已确认 {len(reconciled_ids)} 个中断进程结束（未重放）并继续执行",
+                    }
+                return {
+                    'task': name,
+                    'reconciled': reconciled_ids,
+                    'auto_resume': False,
+                    'message': f"已确认 {len(reconciled_ids)} 个中断进程结束（未重放），可点击继续",
+                }
             if op not in {'resume', 'approve', 'reject'}:
                 raise ValueError('Unsupported operation')
             kwargs = {}
@@ -729,25 +1261,79 @@ class Workspace:
                     self.auto_approve.add(name)
                 elif data.get('auto_approve') is False:
                     self.auto_approve.discard(name)
+                if data.get('retry_model') is True or self._needs_model_retry(root):
+                    kwargs['retry_model'] = True
             self.dispatch(name, root, kwargs)
             return {'task': name, 'message': 'Worker dispatched; task outcome remains in original manifest'}
 
+    def _needs_model_retry(self, root: Path) -> bool:
+        """Return True when the pending operation is a failed model call without a durable reply."""
+        try:
+            state = self.record(root, 'actions.json')
+        except Exception:
+            return False
+        pending = state.get('pending')
+        if not isinstance(pending, dict):
+            return False
+        active = pending.get('action') if pending.get('inspection') else pending
+        if not isinstance(active, dict) or active.get('kind') != 'model':
+            return False
+        attempt_id = active.get('attempt')
+        if not isinstance(attempt_id, str) or not attempt_id:
+            return False
+        attempt_dir = root / 'attempts' / attempt_id
+        if not (attempt_dir / 'attempt_manifest.json').is_file() or (attempt_dir / 'native_result.json').is_file():
+            return False
+        try:
+            manifest = self.record(root, f'attempts/{attempt_id}/attempt_manifest.json')
+        except Exception:
+            return False
+        return manifest.get('status') == 'failed'
+
     def dispatch(self, name: str, root: Path, kwargs: dict) -> None:
         """Launch a local worker under self.lock; no input or task state is owned here."""
+        self.pool.ensure_can_dispatch(name)
+        try:
+            host_id = (read_json(root / 'actions.json').get('config') or {}).get('execution_host')
+            self.pool.register_host(name, host_id if isinstance(host_id, str) else None)
+        except Exception:
+            self.pool.register_host(name, None)
         stop = threading.Event()
         run_kwargs = dict(kwargs)
-        if name in self.auto_approve and 'approve' not in run_kwargs and 'approved_execution' not in run_kwargs:
-            run_kwargs['approve'] = lambda _call, _token: True
+        if 'approve' not in run_kwargs:
+            def _dynamic_approve(_call, _token) -> bool:
+                with self.lock:
+                    return name in self.auto_approve
+            run_kwargs['approve'] = _dynamic_approve
+
+        def record_progress(message: str) -> None:
+            text = public_text(str(message).strip()[:300])
+            if not text:
+                return
+            with self.lock:
+                prev = self.live_progress.get(name)
+                lines = list(prev.get('lines', [])) if isinstance(prev, dict) else []
+                lines.append(text)
+                if len(lines) > 80:
+                    lines = lines[-80:]
+                self.live_progress[name] = {'message': text, 'updated_at': time.time(), 'lines': lines}
 
         def run():
             try:
-                ToolApplication.load(root).run(**run_kwargs, progress=lambda _: None, should_stop=stop.is_set)
+                ToolApplication.load(root).run(**run_kwargs, progress=record_progress, should_stop=stop.is_set)
             except Exception:
                 with self.lock:
                     self.errors[name] = 'Worker could not continue; inspect original task records with CLI'
+            finally:
+                with self.lock:
+                    self.live_progress.pop(name, None)
+                    self._snapshot_cache.pop(name, None)
+                    self._delivery_cache.pop(name, None)
 
         thread = threading.Thread(target=run, daemon=True)
         self.errors.pop(name, None)
+        self._snapshot_cache.pop(name, None)
+        self._delivery_cache.pop(name, None)
         self.workers[name] = thread, stop
         thread.start()
 
@@ -765,18 +1351,24 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
 
         def send(self, status, content, kind='application/json', *, headers=None, allow_inline_style=False):
             raw = content if isinstance(content, bytes) else json.dumps(public_data(content), ensure_ascii=False).encode()
-            self.send_response(status)
-            self.send_header('Content-Type', kind)
-            self.send_header('Content-Length', str(len(raw)))
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Referrer-Policy', 'no-referrer')
-            style_src = "style-src 'self' 'unsafe-inline'" if allow_inline_style else "style-src 'self'"
-            self.send_header('Content-Security-Policy', f"default-src 'self'; img-src 'self' blob:; script-src 'self'; {style_src}; object-src 'none'; frame-ancestors 'none'")
-            for name, value in (headers or {}).items():
-                self.send_header(name, value)
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header('Content-Type', kind)
+                self.send_header('Content-Length', str(len(raw)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Referrer-Policy', 'no-referrer')
+                style_src = "style-src 'self' 'unsafe-inline'" if allow_inline_style else "style-src 'self'"
+                self.send_header(
+                    'Content-Security-Policy',
+                    f"default-src 'self'; img-src 'self' blob: data:; frame-src 'self' blob:; object-src 'self' blob:; script-src 'self'; {style_src}; frame-ancestors 'none'",
+                )
+                for name, value in (headers or {}).items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
 
         def guard(self, mutation=False):
             if self.headers.get('Host') != self.server.authority:
@@ -789,14 +1381,7 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
         def do_GET(self):
             try:
                 url = urlsplit(self.path)
-                if url.path in {'/', '/app.js', '/style.css'}:
-                    if self.headers.get('Host') != self.server.authority:
-                        raise PermissionError
-                    filename = {'/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css'}[url.path]
-                    self.send(200, (Path(__file__).parent / 'ui_assets' / filename).read_bytes(),
-                              mimetypes.guess_type(filename)[0] or 'text/plain')
-                    return
-                if url.path == '/desktop' or url.path.startswith('/desktop/'):
+                if url.path == '/' or url.path == '/desktop' or url.path.startswith('/desktop/'):
                     if self.headers.get('Host') != self.server.authority:
                         raise PermissionError
                     assets_root = (Path(__file__).parent / 'desktop_assets').resolve()
@@ -818,15 +1403,29 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
                 if url.path == '/api/meta':
                     self.send(200, dict(project=str(workspace.project), reads=list(map(str, workspace.reads)),
                                         tasks=str(workspace.tasks), profiles=workspace.profiles(),
-                                        creation_defaults=workspace.creation_defaults()))
+                                        creation_defaults=workspace.creation_defaults(),
+                                        platform=sys.platform,
+                                        vision_route=workspace.vision_route_status()))
                 elif url.path == '/api/model-settings':
                     self.send(200, workspace.model_settings())
+                elif url.path == '/api/hosts':
+                    self.send(200, workspace.hosts())
+                elif url.path == '/api/hosts/probe':
+                    self.send(200, workspace.probe_host(q['host']))
+                elif url.path == '/api/hosts/telemetry':
+                    self.send(200, workspace.host_telemetry(q['host']))
                 elif url.path == '/api/tasks':
-                    self.send(200, workspace.listing())
+                    self.send(200, workspace.listing(include_timestamps=q.get('meta') == '1'))
                 elif url.path == '/api/task':
                     self.send(200, workspace.snapshot(q['task']))
                 elif url.path == '/api/delivery':
                     self.send(200, workspace.delivery(q['task']))
+                elif url.path == '/api/figures':
+                    self.send(200, workspace.figures(q['task']))
+                elif url.path == '/api/figure-revision':
+                    p, raw = workspace.figure_revision_download(q['task'], q['figure'], int(q['version']))
+                    kind = mimetypes.guess_type(p.name)[0] or 'application/octet-stream'
+                    self.send(200, raw, kind)
                 elif url.path == '/api/source-preview':
                     self.send(200, workspace.source_preview(q['task'], q['mount'], q.get('path', '')))
                 elif url.path == '/api/files':
@@ -883,7 +1482,7 @@ def server(workspace: Workspace, port: int = 0) -> ThreadingHTTPServer:
             except PermissionError:
                 self.send(403, {'error': 'Local host/origin/session protection rejected request'})
             except ValueError as exc:
-                if op in {'save_model_profile', 'set_models_config_path', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task'} and str(exc):
+                if op in {'save_model_profile', 'delete_model_profile', 'save_model_routes', 'set_models_config_path', 'save_host', 'delete_host', 'rename_task', 'switch', 'grant_access', 'authorize_remaining', 'archive_task', 'delete_task', 'revise_figure', 'reveal_file', 'open_file_external', 'resolve_file_path', 'reconcile_interrupted_process'} and str(exc):
                     self.send(400, {'error': public_text(str(exc))})
                 else:
                     self.send(400, {'error': 'Action rejected; check confirmation, caps, current proposal and original task records'})
@@ -910,7 +1509,7 @@ def main():
     workspace = Workspace(args.project_root.absolute(), [p.absolute() for p in args.read_root],
                           args.task_root.absolute())
     httpd = server(workspace, args.port)
-    print(f'Open {httpd.origin}/#{httpd.session_token}', flush=True)
+    print(f'Open {httpd.origin}/desktop/#{httpd.session_token}', flush=True)
     print('Keep this process alive. Stop requests wait for action boundaries; no provider cancellation.', flush=True)
     try:
         httpd.serve_forever()

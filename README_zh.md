@@ -32,7 +32,7 @@
 
 ## 桌面研究工作台
 
-内置基于 React + Tailwind + KaTeX 与原生 WebView 的桌面工作台（`simple-ar-desktop`），与 CLI 共享同一套任务账本与 `models.toml` 配置：支持深浅主题切换、新建即自动运行、执行权限审批、预算触顶一键追加额度续跑、历史会话检索，以及 Markdown、数学公式、图片与分页 PDF 的原生预览。
+内置基于 React + Tailwind + KaTeX 与原生 WebView 的桌面工作台（`simple-ar-desktop`），与 CLI 共享同一套任务账本、`models.toml` 分角色路由及 `hosts.toml` 远端 SSH/GPU 算力节点配置：支持深浅主题切换、多会话原生并行、远端 GPU 实时遥测与滚动终端、图表画布圈选修订、独立/续跑追加预算、文件右键在文件夹中打开，以及 Markdown、离线 KaTeX 公式、学术 HTML 报告、图片与免 Poppler 原生 PDF 预览。
 
 <table>
   <tr>
@@ -55,8 +55,8 @@
 |---|---|
 | **持续项目与跨任务复用** | 随时在安全边界暂停，沿原任务和原账本恢复；支持 `--resume-task` 定向反馈改图/改稿、`--from-session ... --reuse artifacts` 将已交付代码库与 `SKILL.md` 迁移到新数据集、`--retry-model` 断线无损续接、`--authorize-remaining` 追加额度继续。 |
 | **独立复核与诚实交付** | 默认由独立复核代理核查原始数据、代码实现与正文陈述之间的一致性；抓出真实矛盾时退回修订，若预算或能力受限则诚实落盘 `partial` 并列出精确 `unresolved` 清单，**绝不伪造 `completed`**。 |
-| **完整科研与出版闭环** | 联网检索公开文献（可核验 DOI / BibTeX）→ 从零编写或改造模块化实验代码 → 生成高分辨率出版图 → 导出可独立编译的中文 XeLaTeX 或外供会议模板（如 NeurIPS 2025 / ACM）PDF 工程。 |
-| **本地优先与安全边界** | 原始数据与文献只读挂载；命令执行需显式批准（Linux 支持 `bwrap` 沙箱隔离）；资源账本严格控制调用次数、Token 与进程预算；模型密钥仅保留在本地环境变量或系统凭据管理器。 |
+| **完整科研与出版闭环** | 联网检索公开文献（可核验 DOI / BibTeX）→ 本地或远端 SSH/GPU 模块化实验执行 → 可复现图表包与画布圈选修订 → 单文件学术 HTML（支持 Markdown 与 `.tex`）及可独立编译的中文 XeLaTeX / 会议模板（NeurIPS / ACM）PDF 工程。 |
+| **本地优先与安全边界** | 原始数据与文献只读挂载；命令执行需显式批准（Linux 支持 `bwrap` 沙箱隔离）；资源账本严格控制调用次数、Token 与进程预算；模型与 SSH 凭据仅存于项目本地 `.env` 或系统凭据管理器，零 `%APPDATA%` 污染。 |
 
 ---
 

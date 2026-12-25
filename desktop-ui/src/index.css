@@ -48,6 +48,8 @@
     font-size: 14px;
     line-height: 1.6;
     overflow: hidden;
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   code,

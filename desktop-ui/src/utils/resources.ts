@@ -7,6 +7,8 @@ export interface ResourceSummary {
   unknownCount: number;
   llmLimit: number | null;
   tokenLimit: number | null;
+  llmRemaining: number | null;
+  tokenRemaining: number | null;
 }
 
 export function summarizeResources(resources?: TaskSnapshot['resources']): ResourceSummary {
@@ -28,12 +30,21 @@ export function summarizeResources(resources?: TaskSnapshot['resources']): Resou
     processInvocations += Number(actual.process_invocations || 0);
   }
 
+  const rawLlmRemaining = resources?.remaining?.llm_requests;
+  const rawTokenRemaining = resources?.remaining?.total_tokens;
+  const llmRemaining = typeof rawLlmRemaining === 'number' ? Math.max(0, rawLlmRemaining) : null;
+  const tokenRemaining = typeof rawTokenRemaining === 'number' ? Math.max(0, rawTokenRemaining) : null;
+  const rawLlmLimit = resources?.limits?.llm_requests ?? null;
+  const rawTokenLimit = resources?.limits?.total_tokens ?? null;
+
   return {
     llmRequests,
     totalTokens,
     processInvocations,
     unknownCount,
-    llmLimit: resources?.limits?.llm_requests ?? null,
-    tokenLimit: resources?.limits?.total_tokens ?? null,
+    llmLimit: llmRemaining !== null ? llmRequests + llmRemaining : rawLlmLimit,
+    tokenLimit: tokenRemaining !== null ? totalTokens + tokenRemaining : rawTokenLimit,
+    llmRemaining,
+    tokenRemaining,
   };
 }

@@ -9,6 +9,7 @@ from typing import Any, Callable
 from simple_ar.app.professional_conversation import INTEGRATED_WORK_LIFECYCLES
 from simple_ar.app.tool_contracts import _REPORT_PROTOCOL
 from simple_ar.core.capabilities import ArtifactRef, ArtifactStore
+from simple_ar.core.payload_sanitize import parse_tool_json_object
 from simple_ar.tools.materials import journal_tool_calls
 from simple_ar.tools.specs import ToolCall, ToolCompletion, tool_completion
 from simple_ar.tools.workspace import DeliveryRequest, validate_workspace_arguments
@@ -128,7 +129,7 @@ class _ToolDeliveryMixin:
         return tool_completion(name, self.state['config'].get('tool_completions'))
 
     def _delivery_arguments(self, call: dict[str, Any]) -> Any:
-        arguments = json.loads(call['function']['arguments'])
+        arguments = parse_tool_json_object(call['function']['arguments'])
         contract = self._completion(call['function']['name'])
         return arguments.get(contract.field) if contract and contract.field else arguments
 
@@ -139,7 +140,7 @@ class _ToolDeliveryMixin:
         if not contract.field:
             return True
         try:
-            arguments = json.loads(call['function']['arguments'])
+            arguments = parse_tool_json_object(call['function']['arguments'])
             return isinstance(arguments, dict) and arguments.get(contract.field) is not None
         except (ValueError, TypeError):
             return False  # Argument validation owns malformed proposals.
@@ -364,7 +365,7 @@ class _ToolDeliveryMixin:
                 delivery = retained or self._delivery_arguments(call)
                 observations = self._operation_observations()
                 proposed = (ToolCall(tool_name=call['function']['name'],
-                    arguments=json.loads(call['function']['arguments'])) if retained is None else None)
+                    arguments=parse_tool_json_object(call['function']['arguments'])) if retained is None else None)
                 if retained is not None:
                     self.operations.delivery.validate_actual(
                         delivery, observations, include_inspection=True)
@@ -381,7 +382,7 @@ class _ToolDeliveryMixin:
         retained = self._delivery(call, terminal) if terminal is not None else None
         if report_required or versioned_report:
             try:
-                arguments = json.loads(call['function']['arguments'])
+                arguments = parse_tool_json_object(call['function']['arguments'])
                 request = DeliveryRequest.model_validate(retained or self._delivery_arguments(call))
             except (ValueError, TypeError, KeyError):
                 return ''  # The tool's argument validator will reject this proposal.
@@ -406,13 +407,13 @@ class _ToolDeliveryMixin:
                 observed = (current[item['id']] if accepted is turn
                     else self.session.store.read_json(item['result']))
                 try:
-                    arguments = json.loads(original['function']['arguments'])
+                    arguments = parse_tool_json_object(original['function']['arguments'])
                 except (ValueError, TypeError):
                     arguments = {}
                 observations.append({**observed, 'arguments': arguments, 'record': item['result'],
                     'current_request': current_request})
         proposed = (ToolCall(tool_name=call['function']['name'],
-            arguments=json.loads(call['function']['arguments'])) if terminal is None else None)
+            arguments=parse_tool_json_object(call['function']['arguments'])) if terminal is None else None)
         try:
             failed = self.gateway.delivery_issues(observations, proposed=proposed,
                 delivery=retained or self._delivery_arguments(call),

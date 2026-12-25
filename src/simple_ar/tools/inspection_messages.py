@@ -82,13 +82,28 @@ class _InspectionMessagesMixin:
             if self._applicable_scope(saved):
                 view['proposed_delivery']['scope_policy'] = saved['delivery_context']['scope_policy']
                 if 'revision_sources' in saved:
+                    changed_set = set(saved['revision_sources'])
+                    added_set = set(saved.get('introduced_artifacts', []))
+                    delivery_artifacts = saved.get('delivery_context', {}).get('artifacts', {})
+                    unchanged = [
+                        {'artifact': self._review_artifact_name(path), 'sha256_prefix': digest[:12]}
+                        for path, digest in sorted(delivery_artifacts.items())
+                        if path not in changed_set and path not in added_set and isinstance(digest, str) and digest
+                    ]
                     view['proposed_delivery']['revision'] = {
                         'changed': saved['revision_sources'],
                         'added': saved.get('introduced_artifacts', []),
                         'removed': saved.get('removed_artifacts', []),
-                        'scope': 'Investigate new or changed claims and the sources affected by this revision. '
+                        **({'unchanged_since_prior_review': unchanged} if unchanged else {}),
+                        'scope': (
+                            'Incremental re-review: prioritize reassessed_prior concerns and changed/added artifacts. '
+                            'Artifacts in unchanged_since_prior_review are byte-identical to the prior review; '
+                            'avoid repeating environment/version probes or redundant checks on unchanged files '
+                            'unless a changed artifact or new claim invalidates them. '
                             'Retained original observations can support unchanged claims when applicable. '
-                            'This inventory comparison does not transfer an earlier verdict.'}
+                            'This inventory comparison does not transfer an earlier verdict.'
+                        ),
+                    }
                 history = saved.get('source_history', {})
                 view['source_history'] = {'indexed_paths': len(history.get('entries', [])),
                     'scope': history.get('scope', 'No parent read locators available; use authorized roots.'),
@@ -239,7 +254,7 @@ class _InspectionMessagesMixin:
         if checkpoint_policy not in (None, 'economic.v3'):
             raise ValueError('Unknown saved inspection checkpoint policy')
         economic = checkpoint_policy == 'economic.v3'
-        if saved.get('work_lifecycle') not in (None, 'integrated.v1', 'integrated.v2', 'integrated.v3'):
+        if saved.get('work_lifecycle') not in (None, 'integrated.v3'):
             raise ValueError('Unknown saved inspection work lifecycle')
         if economic and not continuity:
             raise ValueError('Inspection checkpoint policy requires its saved journal')
@@ -470,7 +485,7 @@ class _InspectionMessagesMixin:
             if row['result'].get('tool_name') in {'run_process', 'inspect_images'}]
             if continuity and saved.get('inspection_material_policy') in _WORK_MATERIAL_POLICIES else [])
         if execution_facts is not None:
-            if saved.get('source_priming_policy') in {'priority.v3', 'priority.v4'}:
+            if saved.get('source_priming_policy') == 'priority.v4':
                 selected_records.extend(self._relevant_execution_sources(saved, execution_facts))
             else:
                 pending = {path for finding in saved['prior_required'] for path in finding['pending_subjects']}
@@ -486,7 +501,7 @@ class _InspectionMessagesMixin:
                 if 'user_requests' in saved else None),
             schema_tokens=estimate_tokens(json.dumps(offered,ensure_ascii=False)),
             context_token_target=target,
-            steady_working_target=(min(target, max(36000, target // 3)) if economic else None),
+            steady_working_target=(min(target, max(48000, (target * 3) // 5)) if economic else None),
             estimate_tokens=estimate_tokens,
             priority_source_paths=(
                 [*self._delivery_source_paths(saved,
@@ -496,9 +511,9 @@ class _InspectionMessagesMixin:
             material_policy='working' if economic else 'retained' if retained else 'ranked',
             selected_records=selected_records,
             native_observations=native_observations,
-            preserve_material_observations=saved.get('work_lifecycle') == 'integrated.v1',
-            working_set_policy=(saved.get('working_set_policy') or 'recent.v2')
-                if saved.get('work_lifecycle') in {'integrated.v2', 'integrated.v3'} else None,
+            preserve_material_observations=False,
+            working_set_policy=(saved.get('working_set_policy') or 'recent.v4')
+                if saved.get('work_lifecycle') == 'integrated.v3' else None,
             version_resolver=version if retained else None,
             **({'work_notes':notes, 'require_work_notes':True, 'fit_work_notes':True,
                 'economical_checkpoint':economic,
@@ -510,15 +525,17 @@ class _InspectionMessagesMixin:
                     selected_paths=[row['path'] for row in saved['targets']]
                         + (list(saved['delivery_context']['artifacts']) if
                             saved.get('delivery_context', {}).get('schema_version') in
-                                {'delivery_review.v2','delivery_review.v3'} else []))),
+                                {'delivery_review.v3'} else []))),
                 'processed_turns':processed_journal_turns(journal_rows, memory['compacted_records']),
                 **({'archived_turns':processed_journal_turns(journal_rows, memory.get('archived_records', ())) }
                    if economic and saved.get('work_method') in NATIVE_WORK_METHODS else {})
                 } if continuity else {}),
             history_access=('read_history' if history else 'read_file at the recorded authorized source path and range'),
             trailing_messages=[finish] if finish is not None else [])
+        from simple_ar.core.payload_sanitize import sanitize_observation_payload
+
         def fit():
-            fit_options['observations'] = observations
+            fit_options['observations'] = sanitize_observation_payload(observations)
             messages, metadata = fit_working_context(**fit_options)
             if original_observations is not None and handoff_size != len(original_observations):
                 supplied_notes = json.loads(messages[1]['content'])['working_view']['notes']
@@ -526,7 +543,9 @@ class _InspectionMessagesMixin:
                     memory['compacted_records'], self._path(saved['identity'], 'input'))
                 if len(visible) != handoff_size:
                     # A capacity-omitted note cannot replace the original source.
-                    fit_options['observations'] = [*original_observations, *observations[handoff_size:]]
+                    fit_options['observations'] = sanitize_observation_payload(
+                        [*original_observations, *observations[handoff_size:]]
+                    )
                     messages, metadata = fit_working_context(**fit_options)
             return messages, metadata
 
@@ -1100,7 +1119,7 @@ class _InspectionMessagesMixin:
                 execution_facts = self._execution_facts(saved, retained=parents)
             facts = {value['source_record']:record for record,value in execution_facts.items()}
             relevant = (self._relevant_execution_sources(saved, execution_facts)
-                if saved.get('source_priming_policy') in {'priority.v3', 'priority.v4'} else None)
+                if saved.get('source_priming_policy') == 'priority.v4' else None)
             for parent in parents:
                 observations.extend({'record':row['record'],
                     'kind':'operation_result', 'role':'historical_observation',
@@ -1381,7 +1400,7 @@ class _InspectionMessagesMixin:
             size, cursor = window['size_bytes'], window['review_next_offset_bytes']
             count = size - cursor
             # Historical owners retain their original one-read allocation.
-            bound = (256000 if saved.get('delivery_context', {}).get('schema_version') == 'delivery_review.v2'
+            bound = (256000 if False
                 else 64000)
             if not 0 < count <= min(bound, remaining[0], headroom):
                 continue
@@ -1433,7 +1452,7 @@ class _InspectionMessagesMixin:
             # This contract primes the whole delivery, so its other originals
             # must get a window before a long manuscript consumes the input.
             return list(dict.fromkeys([*primary, *artifacts]))
-        if saved.get('source_priming_policy') in {'priority.v2', 'priority.v3', 'priority.v4'} and len(saved['delivery_context']['artifacts']) > 1:
+        if saved.get('source_priming_policy') == 'priority.v4' and len(saved['delivery_context']['artifacts']) > 1:
             # A multi-file inventory does not identify which sources answer
             # the claim. The inspector can select other files when needed.
             return primary
@@ -1489,7 +1508,7 @@ class _InspectionMessagesMixin:
             self._prime_originals(saved, request, identity, remaining, client, offered,
                 originals, priority=priority, leave_read_window=not terminal_only)
             return
-        if not self.adaptive or delivery.get('schema_version') not in {'delivery_review.v2','delivery_review.v3'}:
+        if not self.adaptive or delivery.get('schema_version') != 'delivery_review.v3':
             return
         targets = {row['path'] for row in saved['targets']}
         if saved.get('source_priming_policy') not in _PRIORITY_SOURCE_POLICIES:

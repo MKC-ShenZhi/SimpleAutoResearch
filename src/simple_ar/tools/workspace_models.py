@@ -142,9 +142,9 @@ class ReportDelivery(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     status: Literal['candidate', 'canonical']
     manuscript: str | None = None
-    formats: list[Literal['markdown','tex','pdf']] = Field(default_factory=list,max_length=3,
+    formats: list[Literal['markdown','tex','pdf','html']] = Field(default_factory=list,max_length=4,
         exclude_if=lambda value:not value,
-        description='Requested output formats claimed by this delivery. PDF/TeX require a current publication of this manuscript. Empty retains historical declarations.')
+        description='Requested output formats claimed by this delivery. PDF/TeX/HTML require a current publication of this manuscript. Empty retains historical declarations.')
 
 
 class DeliveryRequest(BaseModel):
@@ -359,7 +359,7 @@ _TOOLS = {
     "run_process": (_Run, "Execute an argv without a shell in the workspace. Bare python/python3 use the task interpreter; its directory leads the filtered PATH for child commands. Use sys.executable for portable Python children. Declare known existing inputs and generated outputs when their relationship matters for reuse or publication; a script created by this command is an output, not a pre-existing input. Execution alone does not verify the result.", "execution"),
     "deliver_result": (DeliveryRequest, "Deliver actual workspace artifacts and optional retained task-evidence references; name unresolved work honestly.", "plan"),
     "review_result": (DeliveryRequest, "Submit a usable candidate and its actual completion claim for independent checking before final delivery. This does not finish the task. Keep the same claim and artifacts when delivering to reuse an applicable opinion; revise only affected work after findings.", "plan"),
-    "ask_user": (_Question, "Ask a concentrated question only when needed to proceed; pause with all work preserved.", "plan"),
+    "ask_user": (_Question, "Ask a concentrated question only when needed to proceed, or report current status/blockers and pause when the user's latest feedback is a status inquiry awaiting next instructions; all work is preserved.", "plan"),
 }
 def resolve_source_mount(value: Path) -> Path:
     """Admit a new read-only source before configuration or model side effects."""
@@ -540,6 +540,9 @@ def workspace_observation_view(result: dict, *, record: str, directory_path: str
     tool result, delivery inventory, or accepted tool-argument transformation.
     Project-copy previews link to the complete immutable file/version inventory.
     """
+    from simple_ar.core.payload_sanitize import sanitize_observation_payload
+
+    result = sanitize_observation_payload(result)
     if result.get('tool_name') == 'run_process' and result.get('status') == 'error' and record:
         data = result.get('data') or {}
         projected = dict(data)

@@ -14,6 +14,7 @@ import sys
 import threading
 import webbrowser
 
+from simple_ar.runtime.app_paths import resolve_app_paths
 from simple_ar.ui import Workspace, server
 
 
@@ -65,8 +66,16 @@ def _shutdown_workspace(httpd, workspace: Workspace) -> None:
         workers = list(workspace.workers.values())
         for _, stop in workers:
             stop.set()
+    # Close pooled SSH channels first so any blocked remote run_process unblocks
+    # promptly and can finalize its receipt before worker threads are joined.
+    try:
+        from simple_ar.runtime.ssh_pool import default_ssh_pool
+
+        default_ssh_pool().close_all()
+    except Exception:
+        pass
     for thread, _ in workers:
-        thread.join(timeout=3.0)
+        thread.join(timeout=8.0)
 
 
 def _load_project_env(project_root: Path) -> None:
@@ -76,10 +85,24 @@ def _load_project_env(project_root: Path) -> None:
     env_file = project_root / ".env"
     if env_file.is_file():
         load_dotenv(env_file, override=False)
+    app_paths = resolve_app_paths(project_root)
     if not os.environ.get("SIMPLE_AR_MODELS_CONFIG", "").strip():
-        for candidate in (project_root / ".local" / "models.toml", project_root / "models.toml"):
+        for candidate in (
+            app_paths.config_dir / "models.toml",
+            project_root / ".local" / "models.toml",
+            project_root / "models.toml",
+        ):
             if candidate.is_file():
                 os.environ["SIMPLE_AR_MODELS_CONFIG"] = str(candidate.resolve())
+                break
+    if not os.environ.get("SIMPLE_AR_HOSTS_CONFIG", "").strip():
+        for candidate in (
+            app_paths.config_dir / "hosts.toml",
+            project_root / ".local" / "hosts.toml",
+            project_root / "hosts.toml",
+        ):
+            if candidate.is_file():
+                os.environ["SIMPLE_AR_HOSTS_CONFIG"] = str(candidate.resolve())
                 break
 
 
@@ -143,6 +166,7 @@ def run(project_root: Path, read_roots: list[Path], task_root: Path, *, browser:
         min_size=(960, 640),
         background_color="#111113",
         js_api=bridge,
+        text_select=True,
     )
     bridge.bind(window)
 
@@ -184,8 +208,11 @@ def run(project_root: Path, read_roots: list[Path], task_root: Path, *, browser:
     window.events.shown += on_shown
     window.events.closing += on_closing
 
+    app_paths = resolve_app_paths(resolved_project).ensure_dirs()
+    os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", str(app_paths.webview_cache_dir))
+
     try:
-        webview.start(debug=False, icon=icon_arg)
+        webview.start(debug=False, icon=icon_arg, storage_path=str(app_paths.webview_cache_dir))
     finally:
         _shutdown_workspace(httpd, workspace)
         # Ensure no lingering non-daemon threads keep pythonw.exe alive on Windows.

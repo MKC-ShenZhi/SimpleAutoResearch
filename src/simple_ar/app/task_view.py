@@ -15,6 +15,7 @@ from typing import Callable
 from types import SimpleNamespace
 
 from simple_ar.core.budget import BudgetLedger
+from simple_ar.core.payload_sanitize import parse_tool_json_object
 from simple_ar.core.feedback import FeedbackSubmissions
 from simple_ar.tools.implementation import ImplementationToolGateway
 from simple_ar.tools.sources import SourceToolGateway
@@ -28,14 +29,19 @@ _APPROVAL_TOKEN = re.compile(r'Process requires explicit approval; token=([a-f0-
 
 def saved_work_connection(binding: dict, purpose: str) -> dict:
     """Resolve the saved professional route or original task settings."""
-    route = binding.get(f'{purpose}_route') if purpose in {'code', 'writing'} else None
+    if purpose == 'review':
+        route = binding.get('review_route') or binding.get('writing_route')
+    elif purpose in {'code', 'writing'}:
+        route = binding.get(f'{purpose}_route')
+    else:
+        route = None
     return route or {'connection': binding.get('settings') if purpose != 'code' else None}
 
 
 def history_observation(call: dict, result: dict, record: str, *, navigation: bool = False) -> dict:
     """One receipt-derived index for both current context and history pages."""
     try:
-        arguments = json.loads(call['function']['arguments'])
+        arguments = parse_tool_json_object(call['function']['arguments'])
     except (ValueError, TypeError):
         arguments = {}
     if not isinstance(arguments, dict):
@@ -92,6 +98,8 @@ def saved_model_recipients(binding: dict) -> dict:
     connections = {'task': settings}
     connections.update({purpose: saved_work_connection(binding, purpose).get('connection')
                         for purpose in ('code', 'writing')})
+    if 'review_route' in binding:
+        connections['review'] = saved_work_connection(binding, 'review').get('connection')
     return {purpose: {key: value.get(key) for key in ('base_url', 'model', 'api', 'api_mode') if key in value}
             if value else None for purpose, value in connections.items()}
 
@@ -117,7 +125,7 @@ def _execution_projection(root: Path, manifest: dict, state: dict, ledger: Budge
     projection = workspace.execution_approval(call, pending=state['pending'], owner=owner)
     binding = projection['binding']
     timeout = (binding['plan']['timeout_sec'] if owner is not None else
-               validate_workspace_arguments('run_process', json.loads(call['function']['arguments'])).timeout_sec)
+               validate_workspace_arguments('run_process', parse_tool_json_object(call['function']['arguments'])).timeout_sec)
     return {'token': projection['token'], 'execution': {
         'argv': binding['argv'], 'cwd': binding['cwd'], 'timeout_sec': timeout}}
 

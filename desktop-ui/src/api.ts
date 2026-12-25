@@ -1,7 +1,12 @@
 import type {
   CreationPreview,
   DeliverySnapshot,
+  FigureAnnotationItem,
+  FigureBundle,
   FileEntry,
+  HostProbeResult,
+  HostsResponse,
+  HostTelemetry,
   MetaResponse,
   ModelProfileSummary,
   ModelSettingsResponse,
@@ -57,14 +62,44 @@ async function apiPost<T>(payload: Record<string, unknown>): Promise<T> {
 
 export const api = {
   getMeta: () => apiGet<MetaResponse>('/api/meta'),
-  getTasks: () => apiGet<TaskListItem[]>('/api/tasks'),
+  getTasks: () => apiGet<TaskListItem[]>('/api/tasks?meta=1'),
   getTask: (task: string) => apiGet<TaskSnapshot>(`/api/task?task=${encodeURIComponent(task)}`),
   getDelivery: (task: string) => apiGet<DeliverySnapshot>(`/api/delivery?task=${encodeURIComponent(task)}`),
+  getFigures: (task: string) => apiGet<FigureBundle[]>(`/api/figures?task=${encodeURIComponent(task)}`),
+  async fetchFigureRevisionBlob(task: string, figure: string, version: number): Promise<{ blob: Blob; contentType: string }> {
+    const url = `/api/figure-revision?task=${encodeURIComponent(task)}&figure=${encodeURIComponent(figure)}&version=${version}`;
+    const res = await fetch(url, { headers: authHeaders() });
+    if (!res.ok) throw new Error('无法读取该历史版本图表');
+    return {
+      blob: await res.blob(),
+      contentType: res.headers.get('Content-Type') || 'image/png',
+    };
+  },
+  reviseFigure: (
+    task: string,
+    figure: string,
+    items: FigureAnnotationItem[],
+    generatorScript?: string | null
+  ) =>
+    apiPost<{ task: string; message: string }>({
+      op: 'revise_figure',
+      task,
+      figure,
+      generator_script: generatorScript || undefined,
+      items: items.map(({ note, x, y, w, h }) => ({
+        note,
+        ...(x !== undefined && y !== undefined && w !== undefined && h !== undefined ? { x, y, w, h } : {}),
+      })),
+    }),
   getFiles: (task: string, mount: string, path = '') =>
     apiGet<FileEntry[]>(
       `/api/files?task=${encodeURIComponent(task)}&mount=${encodeURIComponent(mount)}&path=${encodeURIComponent(path)}`
     ),
   getModelSettings: () => apiGet<ModelSettingsResponse>('/api/model-settings'),
+  getHosts: () => apiGet<HostsResponse>('/api/hosts'),
+  probeHost: (host: string) => apiGet<HostProbeResult>(`/api/hosts/probe?host=${encodeURIComponent(host)}`),
+  getHostTelemetry: (host: string) =>
+    apiGet<HostTelemetry>(`/api/hosts/telemetry?host=${encodeURIComponent(host)}`),
 
   async fetchFileBlob(task: string, mount: string, path: string): Promise<{ blob: Blob; contentType: string }> {
     const url = `/api/file?task=${encodeURIComponent(task)}&mount=${encodeURIComponent(mount)}&path=${encodeURIComponent(path)}`;
@@ -82,12 +117,36 @@ export const api = {
     const url = `/api/pdf-page?task=${encodeURIComponent(task)}&mount=${encodeURIComponent(mount)}&path=${encodeURIComponent(path)}&page=${page}`;
     const res = await fetch(url, { headers: authHeaders() });
     if (!res.ok) {
-      throw new Error('无法渲染 PDF 页面（请检查 Poppler 环境）');
+      throw new Error('分页图片渲染不可用（缺少 Poppler）；请切换回原生阅读器或用系统默认应用打开');
     }
     const totalPages = parseInt(res.headers.get('X-PDF-Pages') || '1', 10) || 1;
     const blob = await res.blob();
     return { url: URL.createObjectURL(blob), totalPages };
   },
+
+  revealFile: (task: string, mount: string, path: string) =>
+    apiPost<{ task: string; path: string; message: string }>({
+      op: 'reveal_file',
+      task,
+      mount,
+      path,
+    }),
+
+  openFileExternal: (task: string, mount: string, path: string) =>
+    apiPost<{ task: string; path: string; message: string }>({
+      op: 'open_file_external',
+      task,
+      mount,
+      path,
+    }),
+
+  resolveFilePath: (task: string, mount: string, path: string) =>
+    apiPost<{ task: string; path: string }>({
+      op: 'resolve_file_path',
+      task,
+      mount,
+      path,
+    }),
 
   previewCreate: (payload: Record<string, unknown>) =>
     apiPost<CreationPreview>({ op: 'preview_create', ...payload }),
@@ -105,6 +164,12 @@ export const api = {
     }),
 
   stopTask: (task: string) => apiPost<{ message: string }>({ op: 'stop', task }),
+  reconcileInterruptedProcess: (task: string, autoResume = true) =>
+    apiPost<{ task: string; reconciled: string[]; auto_resume: boolean; message: string }>({
+      op: 'reconcile_interrupted_process',
+      task,
+      auto_resume: autoResume,
+    }),
   resumeTask: (task: string, autoApprove?: boolean) =>
     apiPost<{ task: string; message: string }>({
       op: 'resume',
@@ -114,7 +179,7 @@ export const api = {
 
   grantAccess: (
     task: string,
-    grants: { allow_execution?: boolean; allow_network?: boolean; auto_approve?: boolean }
+    grants: { allow_execution?: boolean; allow_network?: boolean; allow_vision?: boolean; auto_approve?: boolean }
   ) =>
     apiPost<{ task: string; granted: string[] }>({
       op: 'grant_access',
@@ -131,14 +196,16 @@ export const api = {
       process_invocations?: number;
       process_wall_seconds?: number;
     },
-    reason = '用户在桌面工作台追加额度并继续任务'
+    autoResume = true,
+    reason?: string
   ) =>
-    apiPost<{ task: string; authorized: Record<string, number>; message: string }>({
+    apiPost<{ task: string; authorized: Record<string, number>; auto_resume?: boolean; message: string }>({
       op: 'authorize_remaining',
       task,
       authorization_id: crypto.randomUUID(),
       allowances,
-      reason,
+      auto_resume: autoResume,
+      reason: reason || (autoResume ? '用户在桌面工作台追加额度并继续任务' : '用户在桌面工作台仅追加剩余额度'),
     }),
 
   setAutoApprove: (task: string, autoApprove: boolean) =>
@@ -159,6 +226,20 @@ export const api = {
       op: 'delete_task',
       task,
       confirmed: true,
+    }),
+
+  renameTask: (task: string, title: string) =>
+    apiPost<{ task: string; display_title: string | null }>({
+      op: 'rename_task',
+      task,
+      title,
+    }),
+
+  saveModelRoutes: (catalogSha256: string, routes: Record<string, string>) =>
+    apiPost<{ settings: ModelSettingsResponse; profiles: ModelProfileSummary[] }>({
+      op: 'save_model_routes',
+      catalog_sha256: catalogSha256,
+      routes,
     }),
 
   approveExecution: (task: string, token: string, remember: boolean) =>
@@ -200,6 +281,36 @@ export const api = {
     apiPost<{ settings: ModelSettingsResponse; profiles: ModelProfileSummary[] }>({
       op: 'save_model_profile',
       ...payload,
+    }),
+
+  deleteModelProfile: (catalogSha256: string, name: string) =>
+    apiPost<{ settings: ModelSettingsResponse; profiles: ModelProfileSummary[] }>({
+      op: 'delete_model_profile',
+      catalog_sha256: catalogSha256,
+      name,
+    }),
+
+  saveHost: (payload: {
+    host_id: string;
+    host: string;
+    port: number;
+    user: string;
+    remote_root: string;
+    python: string;
+    identity_file: string;
+    password_env: string;
+    password: string;
+    max_pull_file_mb: number;
+  }) =>
+    apiPost<HostsResponse>({
+      op: 'save_host',
+      ...payload,
+    }),
+
+  deleteHost: (hostId: string) =>
+    apiPost<HostsResponse>({
+      op: 'delete_host',
+      host_id: hostId,
     }),
 
   setModelsConfigPath: (path: string) =>
