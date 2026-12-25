@@ -501,7 +501,7 @@ class _InspectionMessagesMixin:
                 if 'user_requests' in saved else None),
             schema_tokens=estimate_tokens(json.dumps(offered,ensure_ascii=False)),
             context_token_target=target,
-            steady_working_target=(min(target, max(48000, (target * 3) // 5)) if economic else None),
+            steady_working_target=(min(target, max(48000, (target * 4) // 5)) if economic else None),
             estimate_tokens=estimate_tokens,
             priority_source_paths=(
                 [*self._delivery_source_paths(saved,
@@ -1173,6 +1173,15 @@ class _InspectionMessagesMixin:
 
         return project
 
+    @staticmethod
+    def _review_round_limit(saved: dict[str, Any]) -> int:
+        """Bound independent review tool rounds so one review cannot starve the task budget.
+
+        Full initial reviews get up to 8 tool rounds (+ closing record_inspection);
+        incremental re-reviews with unchanged_since_prior_review get up to 4 tool rounds.
+        """
+        return 4 if 'revision_sources' in saved else 8
+
     def _prepare_conversation_round(self, saved, request, messages, tools, terminal, finish,
                                     client, number, remaining, *, dispatch=None, record=None, save_round=None,
                                     response_model=None):
@@ -1341,10 +1350,11 @@ class _InspectionMessagesMixin:
         checkpoint_input = record.get('checkpoint_input') if dispatch is not None else None
         if checkpoint_input is not None:
             shared_checkpoint(checkpoint_input, restore_floor=True)
+        max_review_rounds = self._review_round_limit(saved)
         value = conversation.prepare(project,
             checkpoint=None if checkpoint_input is not None else checkpoint,
             followup=followup,
-            force_close=remaining[0] <= 0, additional=True,
+            force_close=(remaining[0] <= 0 or number >= max_review_rounds), additional=True,
             exit_first=exit_first)
         return conversation, value
 

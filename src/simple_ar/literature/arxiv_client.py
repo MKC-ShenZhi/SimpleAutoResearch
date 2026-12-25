@@ -21,9 +21,16 @@ class ArxivRateLimitError(LiteratureSearchError):
 
 _RATE_LIMIT_THRESHOLD = 1
 _RATE_LIMIT_COOLDOWN_SEC = 180.0
+_MIN_REQUEST_INTERVAL_SEC = 3.0
 _rate_limit_lock = threading.Lock()
 _rate_limit_count = 0
 _circuit_open_until = 0.0
+_throttle_lock = threading.Lock()
+_last_request_monotonic = 0.0
+_FALLBACK_HINT = (
+    " Switch to another configured literature provider (for example, provider='openalex' "
+    "or Crossref) instead of retrying arXiv immediately or writing ad-hoc web scrapers."
+)
 
 
 class _TimeoutSession(requests.Session):
@@ -55,9 +62,15 @@ class ArxivSearchClient:
         delay_seconds: float = 3.1,
         num_retries: int = 1,
         timeout_sec: float = 20.0,
+        min_interval_sec: float = _MIN_REQUEST_INTERVAL_SEC,
+        clock: object | None = None,
+        sleeper: object | None = None,
     ) -> None:
         if timeout_sec <= 0:
             raise ValueError("timeout_sec must be greater than 0")
+        self._min_interval_sec = max(0.0, float(min_interval_sec))
+        self._clock = clock if callable(clock) else time.monotonic
+        self._sleeper = sleeper if callable(sleeper) else time.sleep
         self._client = arxiv.Client(
             page_size=page_size,
             delay_seconds=delay_seconds,
@@ -89,6 +102,11 @@ class ArxivSearchClient:
             raise LiteratureSearchError("max_results must be at least 1")
 
         _raise_if_circuit_open()
+        _acquire_throttle_slot(
+            min_interval_sec=self._min_interval_sec,
+            clock=self._clock,
+            sleeper=self._sleeper,
+        )
         try:
             search = arxiv.Search(
                 query=query,
@@ -103,7 +121,7 @@ class ArxivSearchClient:
             message = str(exc)
             if is_rate_limit_message(message):
                 _record_rate_limit()
-                raise ArxivRateLimitError(f"arXiv rate limit hit: {message}") from exc
+                raise ArxivRateLimitError(f"arXiv rate limit hit: {message}.{_FALLBACK_HINT}") from exc
             raise LiteratureSearchError(f"arXiv search failed: {message}") from exc
 
 
@@ -163,12 +181,32 @@ def circuit_breaker_seconds_remaining() -> int:
     return int(math.ceil(remaining))
 
 
+def _acquire_throttle_slot(*, min_interval_sec: float, clock, sleeper) -> float:
+    """Enforce a process-wide minimum interval between arXiv API requests across client instances."""
+    global _last_request_monotonic
+    if min_interval_sec <= 0.0:
+        return 0.0
+    slept = 0.0
+    with _throttle_lock:
+        now = float(clock())
+        if _last_request_monotonic > 0.0:
+            wait = (_last_request_monotonic + min_interval_sec) - now
+            if wait > 0.0:
+                sleeper(wait)
+                slept = wait
+                now = float(clock())
+        _last_request_monotonic = now
+    return slept
+
+
 def reset_rate_limit_circuit_for_tests() -> None:
-    """Reset arXiv rate-limit state for deterministic tests."""
-    global _rate_limit_count, _circuit_open_until
+    """Reset arXiv rate-limit and throttle state for deterministic tests."""
+    global _rate_limit_count, _circuit_open_until, _last_request_monotonic
     with _rate_limit_lock:
         _rate_limit_count = 0
         _circuit_open_until = 0.0
+    with _throttle_lock:
+        _last_request_monotonic = 0.0
 
 
 def _raise_if_circuit_open() -> None:
@@ -176,7 +214,7 @@ def _raise_if_circuit_open() -> None:
     remaining = circuit_breaker_seconds_remaining()
     if remaining > 0:
         raise ArxivRateLimitError(
-            f"arXiv circuit breaker open for {remaining}s after recent rate limits"
+            f"arXiv circuit breaker open for {remaining}s after recent rate limits.{_FALLBACK_HINT}"
         )
 
 

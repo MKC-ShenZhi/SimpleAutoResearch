@@ -1187,12 +1187,13 @@ class Workspace:
             if op == 'reconcile_interrupted_process':
                 from simple_ar.core.artifacts import read_json as _read_json, write_json as _write_json
                 from simple_ar.core.budget import BudgetLedger
-                from simple_ar.core.process import reconcile_interrupted_process
+                from simple_ar.core.process import probe_process_liveness, reconcile_interrupted_process
 
                 proc_dir = root / 'tools' / 'processes'
                 if not proc_dir.is_dir():
                     raise ValueError('未找到可恢复的中断进程记录。')
                 ledger = BudgetLedger.load(root / 'budget_ledger.json')
+                force_reconcile = bool(data.get('force', False))
                 reconciled_ids: list[str] = []
                 for child in sorted(proc_dir.iterdir()):
                     receipt_path = child / 'invocation.json'
@@ -1205,6 +1206,8 @@ class Workspace:
                             receipt_path,
                             ledger,
                             reason='Interrupted by client shutdown; confirmed stopped by user (no replay)',
+                            force=force_reconcile,
+                            liveness_probe=lambda r: probe_process_liveness(r, project_root=self.project),
                         )
                         reconciled_ids.append(str(rec.get('invocation_id') or child.name))
                 if not reconciled_ids:

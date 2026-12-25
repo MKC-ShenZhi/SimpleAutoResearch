@@ -14,8 +14,8 @@ from simple_ar.core.budget import BudgetError
 from simple_ar.core.capabilities import ArtifactStore
 from simple_ar.core.process import ProcessSpec, run_process
 from simple_ar.report.export import (ReportExportError, ReportExportResourceError, export_acm_report,
-    _asset_path, ARTICLE_RENDERING_VERSION, ARTICLE_RENDERING_VERSIONS,
-    publication_template_inputs, report_image_targets, validate_publication_checks)
+    export_tex_report, _asset_path, _collect_local_tex_inputs, ARTICLE_RENDERING_VERSION,
+    ARTICLE_RENDERING_VERSIONS, publication_template_inputs, report_image_targets, validate_publication_checks)
 from simple_ar.report.html_export import export_html_report
 from simple_ar.tools.specs import CommonToolSpec, ToolResult
 from simple_ar.tools.workspace import DeliveryRequest, _private_name, resolve_mounted_path
@@ -80,7 +80,7 @@ class PublicationChecks(BaseModel):
 
 class PublicationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    markdown: str = Field(description="Workspace Markdown (`.md`) or LaTeX (`.tex`, supported with `format='html'`) manuscript file. Local image paths are relative to it; modern tasks authorize referenced images through existing workspace/source grants. references.bib and trusted templates retain manuscript-directory scope.")
+    markdown: str = Field(description="Workspace Markdown (`.md`) or authored LaTeX (`.tex`) manuscript file. Both `.md` and `.tex` support `format='html'` (zero Pandoc/TeX) AND native PDF compilation (`compile_pdf=true`; `.tex` compiles directly via pdflatex/xelatex + bibtex with automatic byte-bound PDF provenance and zero Pandoc). Local image paths are relative to it; modern tasks authorize referenced images through existing workspace/source grants. references.bib and trusted templates retain manuscript-directory scope.")
     title: str = Field(default="", max_length=500)
     compile_pdf: bool = Field(default=True,
         description='Compile the explicitly requested publication to PDF. Set false for an editable TeX project only. Ordinary Markdown/figure delivery does not require this export tool; the historical default within an export request is unchanged.')
@@ -92,7 +92,7 @@ class PublicationRequest(BaseModel):
         description='Optional HTML visual theme when format="html": "academic_paper" (default), "technical_report", "engineering_rfc", or "systematic_review".')
     layout: Literal['article', 'acm'] | None = Field(default=None,
         exclude_if=lambda value: value is None,
-        description='Built-in layout: article is a single-column report; acm is the ACM manuscript. Article selects pdfLaTeX or XeLaTeX with CTeX/Fandol from the content. Choose layout or a trusted template; omit both for historical ACM. This does not request export or certify quality.')
+        description='Markdown (`.md`) only — omit when `markdown` is a `.tex` file (authored `.tex` owns its own \\documentclass). Built-in layout: article is a single-column report; acm is the ACM manuscript. Article selects pdfLaTeX or XeLaTeX with CTeX/Fandol from the content. Choose layout or a trusted template; omit both for historical ACM. This does not request export or certify quality.')
     citation_style: Literal['numeric', 'template'] | None = Field(default=None,
         exclude_if=lambda value: value is None,
         description='Optional publication presentation choice. Select numeric for readable bracketed numbers, including narrative citations and authorless sources; supplied templates must load natbib and the default bibliography style becomes plainurl (TeX urlbst package, retaining URL/DOI; a literal template style still owns its choice). Select template to explicitly honor template citation defaults (built-in ACM stays numeric). May be chosen from the ordinary publication goal; no hashes or source metadata edits needed. Omit/null preserves historical rendering, request bindings and manifest shape. Exact citekeys, BibTeX records and template class/body remain unchanged.')
@@ -102,9 +102,9 @@ class PublicationRequest(BaseModel):
     checks: PublicationChecks | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Optional finite rules explicitly supplied by the user. Requires compile_pdf=true and installed Poppler tools. Missing tools, bounded-output failure or rule failure retain diagnostics and prevent final delivery. No automatic edits or recompile; absence of literals never certifies anonymity.')
     template: PublicationTemplate | None = Field(default=None,
-        description='Explicit user-provided trusted template bundle, mutually exclusive with layout. Omit both for the historical ACM manuscript layout. Compilation does not establish anonymous/page/official compliance.')
+        description='Markdown (`.md`) only — omit for authored `.tex` files. Explicit user-provided trusted template bundle, mutually exclusive with layout. Omit both for the historical ACM manuscript layout. Compilation does not establish anonymous/page/official compliance.')
     render_preview: bool = Field(default=False, exclude_if=lambda value: value is False,
-        description="Explicitly render every compiled PDF page with Poppler at 120 DPI, scaled to a maximum 1600 pixels per dimension. Requires compile_pdf=true. Returns PNG locators for optional inspect_images; rendering is not visual review. Incomplete previews prevent delivery. False preserves historical request bindings.")
+        description="Explicitly render every compiled PDF page with Poppler at 120 DPI, scaled to a maximum 1600 pixels per dimension. Requires compile_pdf=true. Returns PNG locators for optional inspect_images; rendering is not visual review. Note: PDF compilation uses up to 4 process_invocations and render_preview=true adds 2 more (6 total); omit render_preview on final re-exports once layout is verified. Incomplete previews prevent delivery. False preserves historical request bindings.")
     delivery: DeliveryRequest | None = Field(default=None,
         description="Optional explicit final delivery after successful export/compilation. Exported files are added automatically; artifacts selects other already-existing outputs or retained task evidence. Disclose unresolved work. This does not certify scientific or visual quality. Request this operation alone when delivering.")
     @model_validator(mode="after")
@@ -168,6 +168,13 @@ def export_input_binding(source: Path, request: ExportRequest, *, output_root: P
         if path.is_file():
             with path.open('rb') as file:
                 inputs[key] = hashlib.file_digest(file, 'sha256').hexdigest()
+    if source.suffix.lower() == '.tex' and source.is_file():
+        tex_text = source.read_text(encoding='utf-8')
+        for inc_path in _collect_local_tex_inputs(tex_text, root):
+            if output_root is not None and inc_path.is_relative_to(output_root.resolve()):
+                raise ValueError('Derived publication files cannot supply authoring TeX inputs')
+            with inc_path.open('rb') as file:
+                inputs[_input_key(root, inc_path)] = hashlib.file_digest(file, 'sha256').hexdigest()
     if request.layout == 'article' and (saved is None or 'article_rendering' in saved):
         # Pin policy and original input bytes before any execution. The already
         # authorized Pandoc pass, not another parser, owns visible-text selection.
@@ -824,9 +831,11 @@ class PublicationToolGateway:
             if request.candidate_result and not self.owned_execution:
                 raise ValueError('This task retains its historical publication execution contract')
             source = self.workspace.resolve(request.markdown, write=True)
-            allowed_suffixes = {".md", ".tex"} if request.format == "html" else {".md"}
+            allowed_suffixes = {".md", ".tex"}
             if not source.is_file() or source.suffix.lower() not in allowed_suffixes or source.stat().st_size > 256000:
-                raise ValueError("Use an existing workspace Markdown (or .tex with format='html') file no larger than 256 KiB")
+                raise ValueError("Use an existing workspace Markdown (`.md`) or LaTeX (`.tex`) file no larger than 256 KiB")
+            if source.suffix.lower() == ".tex" and request.format != "html" and (request.layout is not None or request.template is not None):
+                raise ValueError("Authored .tex manuscripts own their own document class and preamble; omit layout and template")
             if request.delivery is not None:
                 self.workspace.resolve_delivery(request.delivery)  # Reject invalid extra artifacts before rendering.
             prefix = f"workspace/publications/{identity}"
@@ -1008,6 +1017,21 @@ class PublicationToolGateway:
                             validate_asset=validate_asset,
                             **({'resolve_image': resolve_image}
                                if binding.get('image_binding_version') == 2 else {}),
+                        )
+                    elif source.suffix.lower() == '.tex':
+                        manifest = export_tex_report(
+                            render_source.parent,
+                            output,
+                            body_name=source.name,
+                            compile_pdf=request.compile_pdf,
+                            render_preview=request.render_preview,
+                            runner=render,
+                            preflight=preflight,
+                            validate_asset=validate_asset,
+                            **({'resolve_image': resolve_image}
+                               if binding.get('image_binding_version') == 2 else {}),
+                            **({'checks': request.checks.model_dump(exclude_none=True)}
+                               if request.checks is not None else {}),
                         )
                     else:
                         caption_owner = ('markdown' if request.caption_source == 'adjacent' else

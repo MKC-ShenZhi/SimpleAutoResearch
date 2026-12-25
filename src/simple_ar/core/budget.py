@@ -779,6 +779,8 @@ def budget_pacing_notice(
     token_ratio: float = 0.15,
     token_floor: int = 250_000,
     critical_token_floor: int = 120_000,
+    process_ratio: float = 0.20,
+    process_floor: int = 6,
 ) -> str | None:
     """Return a single-line low-watermark pacing advisory, or ``None`` when healthy.
 
@@ -815,6 +817,17 @@ def budget_pacing_notice(
                 )
             if ratio <= 0.10 or (eff_crit_floor and tok_rem <= eff_crit_floor):
                 critical = True
+    proc_limit = ledger.limits.get("process_invocations")
+    if proc_limit is not None and proc_limit > 0:
+        proc_rem = ledger.remaining("process_invocations")
+        if proc_rem is not None:
+            ratio = proc_rem / proc_limit
+            eff_proc_floor = process_floor if proc_limit >= 10 else max(1, int(proc_limit * 0.25))
+            if ratio <= process_ratio or proc_rem <= eff_proc_floor:
+                warnings.append(
+                    f"process_invocations {int(proc_rem)}/{int(proc_limit)} remaining ({ratio:.0%}; "
+                    "PDF compile+preview needs up to 6 processes — avoid extra re-exports/render_preview)"
+                )
     if not warnings:
         return None
     if critical:

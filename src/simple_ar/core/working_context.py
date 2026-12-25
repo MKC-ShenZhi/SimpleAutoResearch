@@ -10,6 +10,8 @@ import math
 import re
 from typing import Any, Literal
 
+from simple_ar.core.context_guards import mask_stale_tool_block
+
 
 CITATION_HANDOFF_POLICY = 'citations.v1'
 TURN_SUPPLY_POLICY = 'turns.v1'
@@ -242,6 +244,12 @@ def select_working_context(
     preserve_material_observations: bool = False,
     working_set_policy: Literal['recent.v4', 'recent.v6'] | None = None,
     steady_working_target: int | None = None,
+    recent_turn_floor: int = 0,
+    observation_mask_after_turns: int = 0,
+    observation_mask_min_bytes: int = 8192,
+    observation_mask_pressure_ratio: float = 0.0,
+    hysteresis_high_ratio: float | None = None,
+    hysteresis_low_ratio: float | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Return messages and decision-budget metadata without modifying inputs.
 
@@ -700,6 +708,29 @@ def select_working_context(
         encoded_messages = retained
         return '[' + ', '.join(fragments) + ']'
 
+    unmasked_recent_turns: set[int] = set()
+    masked_block_cache: dict[int, list[dict[str, Any]]] = {}
+    masking_active = False
+    if observation_mask_after_turns > 0:
+        non_empty_turns = [idx for idx, blk in enumerate(blocks) if blk]
+        unmasked_recent_turns = set(non_empty_turns[-observation_mask_after_turns:])
+        if observation_mask_pressure_ratio <= 0.0:
+            masking_active = True
+        else:
+            raw_history_tokens = sum(estimate_tokens(dump(list(blocks[idx]))) for idx in non_empty_turns)
+            masking_active = (schema_tokens + raw_history_tokens) > int(
+                context_token_target * observation_mask_pressure_ratio
+            )
+
+    def _emit_block(turn_idx: int) -> Sequence[Mapping[str, Any]]:
+        if masking_active and turn_idx not in unmasked_recent_turns:
+            cached = masked_block_cache.get(turn_idx)
+            if cached is None:
+                cached = mask_stale_tool_block(blocks[turn_idx], min_bytes=observation_mask_min_bytes)
+                masked_block_cache[turn_idx] = cached
+            return cached
+        return blocks[turn_idx]
+
     def project() -> tuple[list[dict[str, Any]], int]:
         nonlocal prepared_turns, prepared_projector, prepared_operations, prepared_overview
         # Selection and model-visible bookkeeping share one admission cost.
@@ -784,7 +815,7 @@ def select_working_context(
             for i in recent:
                 messages.extend({'role':'user','content':text} for text in user_requests[emitted:counts[i]])
                 emitted = counts[i]
-                messages.extend(blocks[i])
+                messages.extend(_emit_block(i))
             messages.extend({'role':'user','content':text} for text in user_requests[emitted:])
             messages.extend(tail)
             if message_projector is not None:
@@ -838,8 +869,17 @@ def select_working_context(
     # Keep a bounded evidence share beside fresh work. When a steady working-set
     # target is supplied, optional history and optional observations stay within
     # that steady budget while mandatory/explicit inputs retain the full window.
+    hysteresis_enabled = (
+        hysteresis_high_ratio is not None
+        and hysteresis_low_ratio is not None
+        and 0.0 < hysteresis_low_ratio < hysteresis_high_ratio <= 1.0
+    )
+    hysteresis_high_water = int(context_token_target * hysteresis_high_ratio) if hysteresis_enabled else None
+    hysteresis_low_water = int(context_token_target * hysteresis_low_ratio) if hysteresis_enabled else None
     working_ceiling = (context_token_target if steady_working_target is None
                        else min(context_token_target, max(0, steady_working_target)))
+    if hysteresis_high_water is not None:
+        working_ceiling = min(context_token_target, max(working_ceiling, hysteresis_high_water))
     material_ceiling = (working_ceiling if whole_records else
                         min(working_ceiling, required_cost + working_ceiling // 3))
     note_states = [{'index': i, 'records': deepcopy(note.get('records', [])),
@@ -1147,13 +1187,43 @@ def select_working_context(
                 # now precedes optional supporting original bodies.
                 preferred = {i for i in ordered if rows[i].get('record') in explicit_references
                              or i in active_material}
+        # Short-horizon recent-turn floor (v2.13 M1.1): protect the last
+        # `recent_turn_floor` non-empty turns (T, T-1, T-2...) BEFORE optional
+        # preferred historical files can consume the working ceiling and evict
+        # immediate short-term trajectory.
+        floor_turns: set[int] = {latest} if latest is not None else set()
+        if recent_turn_floor > 1 and latest is not None:
+            needed_floor = recent_turn_floor - 1
+            for i in reversed(range(latest)):
+                if needed_floor <= 0:
+                    break
+                if not blocks[i] or i in recent:
+                    continue
+                if focused_working_set and counts[i] < len(user_requests):
+                    break
+                snapshot = native_snapshot()
+                recent.insert(0, i)
+                mark_native()
+                if fit_work_notes:
+                    view['observations'] = [entry for entry in view['observations']
+                        if not in_native(entry['observation'], recent)]
+                    if recent_set:
+                        refresh_material_views()
+                if project()[1] > context_token_target:
+                    restore_native(snapshot)
+                    capacity_omitted.add(i)
+                    break
+                admissions.append(('native', snapshot))
+                represented.update(keys[j] for j, state in enumerate(states) if state['status'] == 'native')
+                floor_turns.add(i)
+                needed_floor -= 1
         for i in ordered:
             if i in preferred:
                 admit(i)
         # Keep a contiguous, complete suffix only when it fits beside current
         # work. Repeating a body already supplied from its receipt wastes that
         # room; its original operation remains in the navigation/archive.
-        protected_turns = set()
+        protected_turns = set(floor_turns)
         if sparse_handoffs:
             protected_turns.update(row['turn'] for row in rows if isinstance(row.get('turn'), int)
                 and (row.get('record') in explicit_references or not working_records and (
@@ -1166,7 +1236,7 @@ def select_working_context(
             if previous is not None:
                 protected_turns.add(previous)
         for i in reversed(range(latest or 0)):
-            if not blocks[i]:
+            if not blocks[i] or i in recent:
                 continue
             if (focused_working_set and counts[i] < len(user_requests)
                     and i not in protected_turns):
@@ -1239,6 +1309,7 @@ def select_working_context(
         # Original bodies share this budget and precede optional navigation.
         admit_navigation()
 
+    hysteresis_triggered = False
     if required_cost > context_token_target:
         capacity_omitted.clear()  # Old-history compaction cannot fix required-input overflow.
     if economical_checkpoint and journal_selection and latest is not None and required_cost <= context_token_target:
@@ -1253,7 +1324,7 @@ def select_working_context(
         # After a settled unusable checkpoint, count only newly repeated work:
         # a tiny new action must not buy the same failed summary each turn.
         new_work = [i for i in repeated if i >= economical_after_turn]
-        replay_cost = estimate_tokens(dump([message for i in new_work for message in blocks[i]]))
+        replay_cost = estimate_tokens(dump([message for i in new_work for message in _emit_block(i)]))
         # A source investigation can make progress before the first edit.
         # Use exact original passage ranges so another query for the same
         # evidence does not reopen the checkpoint on its own.
@@ -1289,7 +1360,25 @@ def select_working_context(
                 or operation['observation'].get('tool') == 'run_process'
                 and operation['observation'].get('artifacts'))
             for operation in operations) or new_passages)
-        if repeated and replay_cost > required_cost and made_progress:
+        if hysteresis_enabled and hysteresis_high_water is not None and hysteresis_low_water is not None:
+            # Hysteresis compaction (v2.13 M1.4): hold prefix byte-stable until
+            # serialized input crosses high_water (or capacity eviction occurred),
+            # then compact oldest unprocessed turns down toward low_water.
+            pre_cost = project()[1]
+            if repeated and made_progress and (pre_cost >= hysteresis_high_water or bool(capacity_omitted - processed)):
+                hysteresis_triggered = True
+                projected_after = pre_cost
+                selected_for_compaction: list[int] = []
+                keep_floor = set(recent[-max(1, recent_turn_floor):]) if recent_turn_floor > 0 else {latest}
+                for turn_idx in repeated:
+                    if turn_idx in keep_floor:
+                        continue
+                    selected_for_compaction.append(turn_idx)
+                    projected_after -= estimate_tokens(dump(list(_emit_block(turn_idx))))
+                    if projected_after <= hysteresis_low_water:
+                        break
+                economical_history.update(selected_for_compaction or repeated)
+        elif repeated and replay_cost > required_cost and made_progress:
             economical_history.update(repeated)
 
     def settle_projection() -> tuple[list[dict[str, Any]], int]:
@@ -1396,8 +1485,16 @@ def select_working_context(
         **({'compaction_turns':compaction_turns,
             'economical_compaction':bool(economical_history - processed)} if journal_selection else {}),
         'archive_end_turn': view['history']['archive_end_turn'],
-        'recent_native_tokens': estimate_tokens(dump([message for i in recent for message in blocks[i]])),
+        'recent_native_tokens': estimate_tokens(dump([message for i in recent for message in _emit_block(i)])),
         'material_input_ceiling': material_ceiling,
+        **({'hysteresis': {
+            'high_water_tokens': hysteresis_high_water,
+            'low_water_tokens': hysteresis_low_water,
+            'triggered': hysteresis_triggered,
+        }} if hysteresis_enabled else {}),
+        **({'masked_turns': sorted(i for i in recent if i not in unmasked_recent_turns) if masking_active else [],
+            'masking_active': masking_active}
+           if observation_mask_after_turns > 0 else {}),
         'omitted_turns': [i for i, block in enumerate(blocks) if block and i not in recent],
         'history_refs': [locator(row) for row in rows],
         'scope': 'Estimates include schema and message framing; no hard budget admission. '

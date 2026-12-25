@@ -798,7 +798,12 @@ def export_acm_report(report_dir: Path, output_dir: Path, *, title: str | None =
         raise ReportExportError("Choose a new output directory; existing exports are retained.")
     pandoc = shutil.which("pandoc")
     if not pandoc:
-        raise ReportExportError("Install Pandoc to export a publication project. No model or experiment is required.")
+        raise ReportExportError(
+            "Pandoc is not installed in this environment, so Markdown-to-LaTeX export cannot run here. "
+            "Use export_report(markdown=..., format='html') for a standalone academic HTML report with zero Pandoc/LaTeX dependencies, "
+            "compile an existing .tex file directly with export_report(markdown='file.tex', compile_pdf=True) if TeX is installed, "
+            "or compile on a configured remote host with Pandoc/TeX."
+        )
     source_bytes = body_path.read_bytes()
     source = source_bytes.decode('utf-8')
     # Pandoc otherwise expands tabs before parsing literal code. Preserve
@@ -1527,7 +1532,7 @@ def _compile(output: Path, has_citations: bool, *, runner: Callable | None = Non
                 'compile_note': 'Missing publication dependencies: ' + ', '.join(missing)
                     + ('; Unicode content selected XeLaTeX, requiring CTeX and Fandol fonts.' if engine == 'xelatex' else '.')
                     + ' Editable project retained; no engine fallback or automatic installation.'}
-        return {"status": "exported", "compiled": False, "compile_note": "TeX unavailable; editable source retained."}
+        return {"status": "exported", "compiled": False, "compile_note": "TeX unavailable in this environment; editable source retained. Use format='html' for zero-TeX standalone HTML output, or compile on a host with TeX installed."}
     env = {**os.environ, "openin_any": "p", "openout_any": "p", "shell_escape": "f"}
     command = [latex, "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode", "main.tex"]
     commands = [command, *([[bibtex, "main"]] if has_citations else []), command, command]
@@ -1567,3 +1572,215 @@ def _compile(output: Path, has_citations: bool, *, runner: Callable | None = Non
     warnings = re.findall(r"(?:Class \w+ Warning|LaTeX Warning|Package \w+ Warning):[^\n]*|Overfull \\[hv]box[^\n]*|Missing character:[^\n]*", final_log)
     return {"status": "compiled" if compiled else "compile_failed", "compiled": compiled,
             "compile_warnings": list(dict.fromkeys(warnings))}
+
+
+def _collect_local_tex_inputs(tex_text: str, root: Path, *, _seen: set[Path] | None = None, _depth: int = 0) -> list[Path]:
+    """Collect workspace-local ``\\input{...}`` companion `.tex` files safely (bounded depth, no traversal)."""
+    if _depth >= 3:
+        return []
+    seen = _seen if _seen is not None else set()
+    found: list[Path] = []
+    # Strip % comments
+    clean = "\n".join(re.sub(r"(?<!\\)%.*$", "", ln) for ln in tex_text.splitlines())
+    for match in re.finditer(r"\\input\{([^}]+)\}", clean):
+        raw_ref = match.group(1).strip()
+        if not raw_ref or ".." in Path(raw_ref).parts or Path(raw_ref).is_absolute():
+            continue
+        cand = root / (raw_ref if raw_ref.endswith(".tex") else f"{raw_ref}.tex")
+        try:
+            resolved = cand.resolve(strict=True)
+        except OSError:
+            continue
+        if not resolved.is_relative_to(root) or not resolved.is_file() or resolved in seen:
+            continue
+        if any(part.startswith(".") for part in resolved.relative_to(root).parts):
+            continue
+        seen.add(resolved)
+        found.append(resolved)
+        nested = resolved.read_text(encoding="utf-8", errors="replace")
+        found.extend(_collect_local_tex_inputs(nested, root, _seen=seen, _depth=_depth + 1))
+    return found
+
+
+def _select_tex_engine(tex_text: str, *, requested: str = "auto") -> str:
+    if requested in {"pdflatex", "xelatex"}:
+        return requested
+    # Detect explicit XeLaTeX packages or non-Latin CJK characters
+    if re.search(r"\\usepackage(?:\[[^\]]*\])?\{[^}]*(?:xeCJK|ctex|fontspec)[^}]*\}", tex_text):
+        return "xelatex"
+    if re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", tex_text):
+        return "xelatex"
+    return "pdflatex"
+
+
+def export_tex_report(
+    report_dir: Path,
+    output_dir: Path,
+    *,
+    body_name: str = "main.tex",
+    compile_pdf: bool = True,
+    render_preview: bool = False,
+    runner: Callable | None = None,
+    preflight: Callable[[dict[str, int]], None] | None = None,
+    validate_asset: Callable[[Path], str | None] | None = None,
+    resolve_image: Callable[[Path], Path] | None = None,
+    checks: dict[str, Any] | None = None,
+    engine: str = "auto",
+) -> dict[str, Any]:
+    """Compile an authored workspace `.tex` manuscript directly through the shared TeX runner.
+
+    Requires zero Pandoc. Copies the `.tex` manuscript, optional `references.bib`,
+    local `\\input{...}` companions, and referenced `\\includegraphics` figures into
+    a fresh immutable export project with full SHA-256 asset validation and
+    `pdflatex`/`xelatex` + `bibtex` compilation.
+    """
+    from simple_ar.report.html_export import latex_image_targets
+
+    root = report_dir.resolve()
+    output = output_dir.resolve()
+    if render_preview and not compile_pdf:
+        raise ReportExportError("render_preview requires compile_pdf=true")
+    if checks is not None:
+        validate_publication_checks(checks)
+        if not compile_pdf:
+            raise ReportExportError("checks requires compile_pdf=true")
+    if Path(body_name).name != body_name or Path(body_name).suffix.lower() != ".tex":
+        raise ReportExportError("Native TeX export requires a .tex filename inside the manuscript directory")
+    body_path = root / body_name
+    if not body_path.is_file():
+        raise ReportExportError(f"TeX manuscript not found: {body_path}")
+    if output.exists():
+        raise ReportExportError("Choose a new output directory; existing exports are retained.")
+
+    source_bytes = body_path.read_bytes()
+    tex_text = source_bytes.decode("utf-8")
+    selected_engine = _select_tex_engine(tex_text, requested=engine)
+    run = runner or _run
+
+    manifest: dict[str, Any] = {
+        "schema_version": "report_export.v1",
+        "format": "latex-source",
+        "source_tex": body_name,
+        "engine": selected_engine,
+        "status": "preparing",
+        "compiled": False,
+        "figures": [],
+        "public_artifacts": ["main.tex", "export.json"],
+    }
+    if checks is not None:
+        manifest["checks"] = {"rules": deepcopy(checks), "status": "not_run", "results": {}}
+    if render_preview:
+        manifest["pdf_preview"] = {"rendered": False, "page_count": 0, "pages": []}
+
+    output.mkdir(parents=True, exist_ok=True)
+    try:
+        (output / "main.tex").write_bytes(source_bytes)
+
+        # Copy optional references.bib
+        bib_path = root / "references.bib"
+        has_bib_file = False
+        if bib_path.is_file():
+            if bib_path.is_symlink() or not bib_path.resolve().is_relative_to(root):
+                raise ReportExportError("references.bib escapes the manuscript directory")
+            bib_digest = validate_asset(bib_path) if validate_asset is not None else None
+            bib_bytes = bib_path.read_bytes()
+            if bib_digest is not None and hashlib.sha256(bib_bytes).hexdigest() != bib_digest:
+                raise ReportExportError("references.bib changed during copying")
+            (output / "references.bib").write_bytes(bib_bytes)
+            manifest["public_artifacts"].append("references.bib")
+            has_bib_file = True
+
+        # Copy workspace-local \input{...} companions preserving relative layout
+        for inc_path in _collect_local_tex_inputs(tex_text, root):
+            inc_digest = validate_asset(inc_path) if validate_asset is not None else None
+            inc_bytes = inc_path.read_bytes()
+            if inc_digest is not None and hashlib.sha256(inc_bytes).hexdigest() != inc_digest:
+                raise ReportExportError(f"Included TeX input changed during copying: {inc_path.name}")
+            rel = inc_path.relative_to(root)
+            dest = output / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(inc_bytes)
+            manifest["public_artifacts"].append(rel.as_posix())
+
+        # Copy referenced \includegraphics targets preserving relative paths for LaTeX
+        img_targets = latex_image_targets(tex_text, root, prefer_raster=False)
+        for target in img_targets:
+            src_img = _asset_path(root, target, resolve_image=resolve_image)
+            img_digest = validate_asset(src_img) if validate_asset is not None else None
+            img_bytes = src_img.read_bytes()
+            if img_digest is not None and hashlib.sha256(img_bytes).hexdigest() != img_digest:
+                raise ReportExportError(f"Image input changed during copying: {target}")
+            rel_target = Path(target)
+            if rel_target.is_absolute() or ".." in rel_target.parts:
+                # Flatten out-of-dir mounted image under figures/ and keep record
+                dest = output / "figures" / src_img.name
+            else:
+                dest = output / rel_target
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(img_bytes)
+            rel_posix = dest.relative_to(output).as_posix()
+            manifest["figures"].append({"source": target, "copied": rel_posix})
+            manifest["public_artifacts"].append(rel_posix)
+
+        clean_tex = "\n".join(re.sub(r"(?<!\\)%.*$", "", ln) for ln in tex_text.splitlines())
+        has_citations = has_bib_file and bool(
+            re.search(r"\\(?:cite[pt]?|bibliography)\b", clean_tex)
+        )
+        manifest["status"] = "exported"
+
+        pdf_needs = {"process_invocations": 0, "process_wall_seconds": 0}
+        if render_preview or (checks is not None and "max_pages" in checks):
+            pdf_needs["process_invocations"] += 1
+            pdf_needs["process_wall_seconds"] = max(pdf_needs["process_wall_seconds"], 30)
+        if checks is not None and "forbidden_identifiers" in checks:
+            pdf_needs["process_invocations"] += 1
+            pdf_needs["process_wall_seconds"] = max(pdf_needs["process_wall_seconds"], 30)
+        if render_preview:
+            pdf_needs["process_invocations"] += 1
+            pdf_needs["process_wall_seconds"] = max(pdf_needs["process_wall_seconds"], 90)
+
+        if compile_pdf:
+            manifest.update(
+                _compile(
+                    output,
+                    has_citations,
+                    runner=runner,
+                    engine=selected_engine,
+                    preflight=preflight,
+                    following_processes=pdf_needs if preflight is not None else None,
+                    fail_on_missing_glyphs=False,
+                )
+            )
+        if manifest["compiled"] and preflight is not None and pdf_needs["process_invocations"]:
+            preflight(pdf_needs)
+        pdf_info: dict[str, str] = {}
+        if checks is not None:
+            if manifest["compiled"]:
+                _check_publication_pdf(output, manifest["checks"], runner=run, pdf_info=pdf_info)
+            if manifest["checks"]["status"] != "passed":
+                manifest["status"] = "checks_failed"
+                manifest["error"] = (
+                    "Declared publication checks did not pass; inspect checks.results. "
+                    "Editable project retained; no automatic revision or recompilation."
+                )
+        if render_preview:
+            if not manifest["compiled"]:
+                raise ReportExportError(
+                    manifest.get("compile_note")
+                    or "PDF compilation did not produce a PDF; requested preview unavailable"
+                )
+            manifest["pdf_preview"].update(_render_pdf_preview(output, runner=run, pdf_info=pdf_info))
+    except ReportExportResourceError as exc:
+        manifest.update(status="failed", failure_kind=exc.failure_kind, error=str(exc))
+        raise ReportExportResourceError(f"Export stopped; retained files and export.json at {output}: {exc}") from exc
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        manifest.update(status="failed", error=str(exc))
+        raise ReportExportError(f"Export failed; retained files and export.json at {output}: {exc}") from exc
+    finally:
+        if manifest["compiled"] and (output / "main.pdf").is_file():
+            manifest["public_artifacts"].append("main.pdf")
+        manifest["public_artifacts"] = sorted(
+            {path for path in manifest["public_artifacts"] if path == "export.json" or (output / path).is_file()}
+        )
+        (output / "export.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest

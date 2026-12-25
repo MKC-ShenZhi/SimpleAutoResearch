@@ -78,7 +78,10 @@ class DocumentBundle:
         """Restore a ``document_bundle.v1`` without network or parser calls."""
 
         if str(data.get("schema_version") or "") != "document_bundle.v1":
-            raise ValueError("Expected a document_bundle.v1 object.")
+            raise ValueError(
+                "Expected a document_bundle.v1 object (from fetch_source_document), "
+                "not a search_sources search.json listing; read search.json metadata directly or call fetch_source_document first."
+            )
         return cls.from_rows(
             documents=_mapping_rows(data.get("documents")),
             sections=_mapping_rows(data.get("sections")),

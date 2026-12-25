@@ -1,15 +1,78 @@
 """Rendered-figure visual review decoupled from code_task."""
 from __future__ import annotations
 
+from io import BytesIO
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 from simple_ar.core.artifacts import write_atomically
 from simple_ar.core.capabilities import ArtifactStore
-from simple_ar.integrations.llm import LLMClient, LLMResponseError
+from simple_ar.integrations.llm import LLMClient, LLMResponseError, MAX_VISION_BYTES, MAX_VISION_PIXELS
 from simple_ar.reviewing.schema import ReviewFinding, normalize_review_findings, review_report
+
+_MAX_SOURCE_DECODE_PIXELS = 50_000_000
+
+
+def _prepare_vlm_transport_image(
+    source_snapshot: Path,
+    output_dir: Path,
+    index: int,
+    *,
+    per_image_max_bytes: int,
+) -> tuple[Path, dict[str, Any] | None]:
+    """Return a VLM-compliant image path, downsampling high-DPI figures into a transport copy if needed.
+
+    Never mutates `source_snapshot` (provenance SHA-256 stays bound to the exact
+    original figure). Only legitimate static PNG/JPEG/WebP figures exceeding
+    `MAX_VISION_PIXELS` or `per_image_max_bytes` (under a 50M-pixel bomb guard)
+    are downsampled cleanly with Lanczos resampling and disclosed in metadata.
+    """
+    raw = source_snapshot.read_bytes()
+    try:
+        with Image.open(BytesIO(raw)) as img:
+            fmt = img.format
+            if fmt not in {"PNG", "JPEG", "WEBP"} or getattr(img, "is_animated", False):
+                return source_snapshot, None
+            orig_w, orig_h = img.width, img.height
+            orig_pixels = orig_w * orig_h
+            if orig_pixels > _MAX_SOURCE_DECODE_PIXELS:
+                return source_snapshot, None
+            needs_resize = orig_pixels > MAX_VISION_PIXELS or len(raw) > per_image_max_bytes
+            if not needs_resize:
+                return source_snapshot, None
+            img.load()
+            # Scale down to safely fit under MAX_VISION_PIXELS (target ~3.6M px) while preserving aspect ratio
+            target_pixels = int(MAX_VISION_PIXELS * 0.88)
+            scale = min(1.0, math.sqrt(target_pixels / max(1, orig_pixels)))
+            new_w = max(1, int(round(orig_w * scale)))
+            new_h = max(1, int(round(orig_h * scale)))
+            resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS) if scale < 1.0 else img.copy()
+            transport_path = output_dir / f"vlm-{index}.png"
+            buf = BytesIO()
+            resized.save(buf, format="PNG", optimize=True)
+            # If PNG still exceeds per-image byte cap, gently step down dimensions until it fits
+            while buf.tell() > per_image_max_bytes and new_w > 400 and new_h > 400:
+                new_w = max(1, int(new_w * 0.8))
+                new_h = max(1, int(new_h * 0.8))
+                resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                buf = BytesIO()
+                resized.save(buf, format="PNG", optimize=True)
+            transport_path.write_bytes(buf.getvalue())
+            return transport_path, {
+                "image": source_snapshot.name,
+                "original_size": [orig_w, orig_h],
+                "sent_size": [new_w, new_h],
+                "original_bytes": len(raw),
+                "sent_bytes": buf.tell(),
+            }
+    except (OSError, ValueError, Image.DecompressionBombError):
+        # Defer strict image rejection to LLMClient._image_inputs at the transport boundary.
+        return source_snapshot, None
 
 
 def _dedupe_findings(rows: list[ReviewFinding]) -> list[ReviewFinding]:
@@ -92,10 +155,23 @@ def run_visual_review(
         or sum(path.stat().st_size for path in image_paths) > 20 * 1024 * 1024
     ):
         raise ValueError("Use PNG/JPEG/WebP images totaling at most 20 MiB")
+    vlm_transport_resized: list[dict[str, Any]] = []
     if response is None:
         output_dir.mkdir(parents=True, exist_ok=True)
-        for name, path in zip(request["images"], image_paths):
-            (output_dir / name).write_bytes(path.read_bytes())
+        transport_paths: list[Path] = []
+        per_image_budget = max(1_000_000, (MAX_VISION_BYTES - 512_000) // max(1, len(image_paths)))
+        for idx, (name, path) in enumerate(zip(request["images"], image_paths)):
+            snapshot_path = output_dir / name
+            snapshot_path.write_bytes(path.read_bytes())
+            send_path, resize_info = _prepare_vlm_transport_image(
+                snapshot_path,
+                output_dir,
+                idx,
+                per_image_max_bytes=per_image_budget,
+            )
+            transport_paths.append(send_path)
+            if resize_info is not None:
+                vlm_transport_resized.append(resize_info)
         store.write_json("request.json", request)
         try:
             response = client.ask_json(
@@ -110,7 +186,7 @@ def run_visual_review(
                 "User goal:\n" + goal + "\nImages in order: " + ", ".join(request["images"]),
                 label="visual-review",
                 max_output_tokens=client.effective_output_limit(),
-                image_paths=tuple(output_dir / name for name in request["images"]),
+                image_paths=tuple(transport_paths),
             )
         except LLMResponseError as exc:
             # Retain rejected final content locally, never publish it as findings
@@ -148,6 +224,7 @@ def run_visual_review(
             "images": request["images"],
             "goal": goal,
             "connection": request["connection"],
+            **({"vlm_transport_resized": vlm_transport_resized} if vlm_transport_resized else {}),
         },
     )
     feedback = (

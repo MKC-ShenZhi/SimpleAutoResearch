@@ -5,6 +5,27 @@
 User-visible additions, improvements and fixes in reverse chronological order.
 See [Usage](docs/USAGE.md) for current instructions and [Showcase](docs/showcase/README.md) for evidence and limits.
 
+## Unreleased (v2.13 — M1 & M2)
+
+### Added
+
+- **Long-Horizon Context Engineering Safeguards (`core/context_guards.py`, `core/working_context.py`, `app/tool_messages.py`)**:
+  - **Short-Horizon Recent-Turn Floor (`recent_turn_floor=3`)**: protects the latest 3 non-empty turns (`T`, `T-1`, `T-2`) before optional preferred historical observations can fill the working ceiling, preventing large old artifacts from causing turn-to-turn amnesia.
+  - **Deterministic Runtime State Card (`build_runtime_state_card`)**: projects the latest 12 accepted journaled tool calls (`turn | tool | target | status | sha`) deterministically into `base_context['recent_actions_card']` (~250–350 tokens, zero LLM summarization, never evicted by file reads).
+  - **Observation Masking (`mask_stale_tool_block`, `observation_mask_after_turns=4`, `observation_mask_min_bytes=8192`, `observation_mask_pressure_ratio=0.70`)**: pressure-gated masking that keeps 100% verbatim history (and byte-stable KV prompt-cache prefixes) below 70% window utilization, then folds oversized `ok` tool outputs (`> 8 KiB`) from older retained turns into compact pointer stubs (`path`, `record`, `original_bytes`, `original_sha256`) while always keeping recent turns, errors/blocked outputs, review/delivery records, and assistant `reasoning_content` verbatim.
+  - **Higher Context Headroom & Hysteresis Compaction (`steady_working_target=80%`, `hysteresis_high_ratio=0.85`, `hysteresis_low_ratio=0.55`)**: raises steady working-set utilization from 60% to 80% for both coordinator and reviewer contexts, holding prompt prefixes byte-stable until 85% window utilization to maximize KV prompt-cache reuse before compacting down toward 55%.
+  - **Generic Repeated-Call Stuck Guard (`detect_stuck_loop`)**: domain-agnostic detector emitting a single-line advisory `stuck_loop_notice` when consecutive recent turns invoke the exact same `(tool, canonical_args)` on unchanged input file hashes (clears automatically after any intervening file edit).
+- **Native `.tex` PDF Compilation in `export_report` (`report/export.py:export_tex_report`, `tools/publication.py`)**: compiles authored `.tex` manuscripts (`\documentclass[sigconf,nonacm]{acmart}`, `article`, etc.) directly via sandboxed `pdflatex`/`xelatex + bibtex` with zero Pandoc required, automatically binding `references.bib`, workspace-local `\input{...}` companions, and `\includegraphics` targets (`prefer_raster=False`) for full byte-bound PDF + TeX + HTML dual-format provenance.
+- **Process Liveness Probing (`core/process.py:probe_process_liveness`, `ui.py`)**: checks local OS PID liveness (Windows `OpenProcess`/`GetExitCodeProcess` and POSIX `kill(pid, 0)`) and optional remote SSH PID/PGID liveness before `reconcile_interrupted_process` marks an orphaned `running` process as `stopped`, preventing accidental interruption of active long-running jobs unless `force=True`.
+
+### Improved
+
+- **Transparent High-DPI VLM Transport Downsampling & Non-Blocking Convergence (`reviewing/visual.py`, `tools/visual.py`)**: `inspect_images` now automatically downsamples oversized publication figures (`> 4.19M` pixels) in-transit via Lanczos before calling the VLM while keeping the workspace original figure untouched and SHA-256 bound (disclosing exact dimensions in `metadata.vlm_transport_resized`), and emits a deterministic non-blocking summary when `blocking_count == 0` to prevent endless cosmetic re-export loops.
+- **Process-Budget Pacing Awareness (`core/budget.py`, `tools/publication.py`)**: `budget_pacing_notice` now monitors `process_invocations` alongside `llm_requests` and `total_tokens`, warning early when remaining process capacity approaches compound PDF export requirements (4–6 processes) so runs converge cleanly to `review_result` and `deliver_result` instead of hitting a surprise resource pause.
+- **Bounded Independent Review Pacing (`tools/inspection_messages.py`, `tools/inspection.py`)**: caps independent review investigation rounds at `8` tool rounds for initial reviews and `4` for incremental re-reviews (enforced via `force_close` and stated upfront in the reviewer system prompt) and directs reviewers to consolidate programmatic checks into one script rather than sequential micro-scripts, preventing a single review from exhausting the shared task request budget.
+- **Process-Wide arXiv Request Throttling & 429 Cross-Provider Fallback (`literature/arxiv_client.py`)**: enforces a process-wide 3.0s minimum interval across separate `ArxivSearchClient` instances and adds explicit cross-provider fallback guidance (`openalex` / `Crossref`) to `ArxivRateLimitError` messages.
+- **Clearer Export & Literature Ingest Hints (`report/export.py`, `tools/publication.py`, `research/documents/ingest.py`)**: clarifies missing-Pandoc/TeX fallback paths, documents omitting `layout`/`template` when compiling standalone `.tex` files, and gives actionable guidance when `find_source_passages` receives a search result file instead of an ingested `document_bundle.v1` JSON.
+
 ## 2026-12-25 (v2.12)
 
 ### Added
