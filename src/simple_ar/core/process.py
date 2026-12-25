@@ -439,13 +439,17 @@ def probe_process_liveness(
                 from simple_ar.runtime.ssh_pool import default_ssh_pool
 
                 host = HostCatalog.discover(project_root).get(remote_host.strip())
-                pw = os.environ.get(host.password_env) if host.password_env else None
-                with default_ssh_pool().acquire(host, pw) as client:
-                    _, stdout, _ = client.exec_command(
-                        f"kill -0 {int(remote_pid)} 2>/dev/null && echo ALIVE || echo DEAD",
-                        timeout=remote_timeout_sec,
+                with default_ssh_pool().session_channel(host) as channel:
+                    channel.settimeout(remote_timeout_sec)
+                    channel.exec_command(
+                        f"kill -0 {int(remote_pid)} 2>/dev/null && echo ALIVE || echo DEAD"
                     )
-                    out = stdout.read().decode("utf-8", errors="replace").strip()
+                    raw_out = channel.makefile("r").read()
+                    out = (
+                        raw_out.decode("utf-8", errors="replace").strip()
+                        if isinstance(raw_out, (bytes, bytearray))
+                        else str(raw_out).strip()
+                    )
                     if out == "ALIVE":
                         return {"alive": True, "kind": "remote_ssh", "pid": int(remote_pid), "host": remote_host, "detail": f"Remote process {remote_pid} on {remote_host} is still alive"}
                     if out == "DEAD":

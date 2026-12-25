@@ -248,6 +248,51 @@ class TestV213M2PipelineErgonomics(unittest.TestCase):
             self.assertEqual(rec["status"], "stopped")
             self.assertEqual(ledger.remaining("process_invocations"), 4)
 
+        # Remote SSH liveness probe uses session_channel and handles raw bytes stdout
+        from contextlib import contextmanager
+
+        class _FakeChan:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+                self.cmds: list[str] = []
+
+            def settimeout(self, t: float) -> None:
+                pass
+
+            def exec_command(self, cmd: str) -> None:
+                self.cmds.append(cmd)
+
+            def makefile(self, mode: str):
+                import io
+                return io.BytesIO(self._payload)
+
+        class _FakePool:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            @contextmanager
+            def session_channel(self, host):
+                yield _FakeChan(self._payload)
+
+        class _FakeCatalog:
+            def get(self, name: str):
+                return object()
+
+        with patch("simple_ar.runtime.hosts.HostCatalog.discover", return_value=_FakeCatalog()):
+            with patch("simple_ar.runtime.ssh_pool.default_ssh_pool", return_value=_FakePool(b"ALIVE\n")):
+                r_alive = probe_process_liveness(
+                    {"remote_host": "paratera-5090", "remote_pid": 4242},
+                    project_root=Path("."),
+                )
+            with patch("simple_ar.runtime.ssh_pool.default_ssh_pool", return_value=_FakePool(b"DEAD\n")):
+                r_dead = probe_process_liveness(
+                    {"remote_host": "paratera-5090", "remote_pid": 4242},
+                    project_root=Path("."),
+                )
+        self.assertTrue(r_alive["alive"])
+        self.assertEqual(r_alive["kind"], "remote_ssh")
+        self.assertFalse(r_dead["alive"])
+
 
 if __name__ == "__main__":
     unittest.main()
