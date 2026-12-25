@@ -30,6 +30,7 @@ from simple_ar.app.tool_contracts import (
     _WORKING_CONTEXT_PROTOCOLS,
 )
 from simple_ar.core.budget import budget_pacing_notice
+from simple_ar.core.context_guards import build_runtime_state_card, detect_stuck_loop
 from simple_ar.core.payload_sanitize import parse_tool_json_object
 from simple_ar.core.working_context import RECEIPT_SUPPLY_POLICIES, history_view, input_capacity
 from simple_ar.integrations.llm import (
@@ -1046,6 +1047,27 @@ class _ToolMessagesMixin:
             pacing_notice = budget_pacing_notice(self.ledger)
             if pacing_notice is not None:
                 context['resources']['pacing_notice'] = pacing_notice
+        if config.get('work_lifecycle') in INTEGRATED_WORK_LIFECYCLES and self.state['turns']:
+            state_card = build_runtime_state_card(
+                self.state['turns'],
+                self.session.store.read_json,
+                max_entries=12,
+            )
+            if state_card is not None:
+                context['recent_actions_card'] = state_card
+            if not closing:
+                def _safe_resolve(raw_path: str) -> Path | None:
+                    try:
+                        return self.workspace.resolve(raw_path)
+                    except Exception:
+                        return None
+                stuck_notice = detect_stuck_loop(
+                    self.state['turns'],
+                    self.session.store.read_json,
+                    resolve_path=_safe_resolve,
+                )
+                if stuck_notice is not None:
+                    context['resources']['stuck_loop_notice'] = stuck_notice
         files = {alias: path.name for alias, path in self.workspace.mounts.items() if path.is_file()}
         if files:
             context['file_mounts'] = {'paths': files,
@@ -1572,6 +1594,10 @@ class _ToolMessagesMixin:
                 observations=working_rows, schema_tokens=schema_cost,context_token_target=target,
                 steady_working_target=(min(target, max(48000, (target * 3) // 5))
                     if config.get('context_checkpoint_policy') == 'economic.v3' else None),
+                recent_turn_floor=(3 if config.get('context_checkpoint_policy') == 'economic.v3' else 0),
+                observation_mask_after_turns=(3 if config.get('context_checkpoint_policy') == 'economic.v3' else 0),
+                hysteresis_high_ratio=(0.75 if config.get('context_checkpoint_policy') == 'economic.v3' else None),
+                hysteresis_low_ratio=(0.45 if config.get('context_checkpoint_policy') == 'economic.v3' else None),
                 native_observations=native_observations if receipt_supply else None,
                 preserve_material_observations=False,
                 working_set_policy=(config.get('working_set_policy', 'recent.v6')
