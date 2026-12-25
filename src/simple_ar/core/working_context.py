@@ -246,7 +246,8 @@ def select_working_context(
     steady_working_target: int | None = None,
     recent_turn_floor: int = 0,
     observation_mask_after_turns: int = 0,
-    observation_mask_min_bytes: int = 2048,
+    observation_mask_min_bytes: int = 8192,
+    observation_mask_pressure_ratio: float = 0.0,
     hysteresis_high_ratio: float | None = None,
     hysteresis_low_ratio: float | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -709,12 +710,20 @@ def select_working_context(
 
     unmasked_recent_turns: set[int] = set()
     masked_block_cache: dict[int, list[dict[str, Any]]] = {}
+    masking_active = False
     if observation_mask_after_turns > 0:
         non_empty_turns = [idx for idx, blk in enumerate(blocks) if blk]
         unmasked_recent_turns = set(non_empty_turns[-observation_mask_after_turns:])
+        if observation_mask_pressure_ratio <= 0.0:
+            masking_active = True
+        else:
+            raw_history_tokens = sum(estimate_tokens(dump(list(blocks[idx]))) for idx in non_empty_turns)
+            masking_active = (schema_tokens + raw_history_tokens) > int(
+                context_token_target * observation_mask_pressure_ratio
+            )
 
     def _emit_block(turn_idx: int) -> Sequence[Mapping[str, Any]]:
-        if observation_mask_after_turns > 0 and turn_idx not in unmasked_recent_turns:
+        if masking_active and turn_idx not in unmasked_recent_turns:
             cached = masked_block_cache.get(turn_idx)
             if cached is None:
                 cached = mask_stale_tool_block(blocks[turn_idx], min_bytes=observation_mask_min_bytes)
@@ -1483,7 +1492,8 @@ def select_working_context(
             'low_water_tokens': hysteresis_low_water,
             'triggered': hysteresis_triggered,
         }} if hysteresis_enabled else {}),
-        **({'masked_turns': sorted(i for i in recent if i not in unmasked_recent_turns)}
+        **({'masked_turns': sorted(i for i in recent if i not in unmasked_recent_turns) if masking_active else [],
+            'masking_active': masking_active}
            if observation_mask_after_turns > 0 else {}),
         'omitted_turns': [i for i, block in enumerate(blocks) if block and i not in recent],
         'history_refs': [locator(row) for row in rows],

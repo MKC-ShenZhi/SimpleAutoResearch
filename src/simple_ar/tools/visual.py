@@ -26,8 +26,9 @@ def visual_tool_specs() -> list[CommonToolSpec]:
         permission_level="network", risk_level="medium",
         input_schema=_Inspect.model_json_schema(),
         description="Send rendered images to the named vision route and save visible findings. "
-        f"Use static PNG/JPEG/WebP, total <= {MAX_VISION_BYTES} bytes, each <= {MAX_VISION_PIXELS} pixels; "
-        "resize a review copy when needed, preserving the original. "
+        f"Use static PNG/JPEG/WebP, total <= {MAX_VISION_BYTES} bytes; high-DPI figures exceeding {MAX_VISION_PIXELS} pixels "
+        "are automatically downsampled in-transit for the VLM while keeping the original file untouched and SHA-256 bound "
+        "(do not write manual resize scripts). "
         "Uses the task's model budget; does not prove numerical/scientific correctness. "
         "Fix blocking legibility defects (clipped titles, overlapping labels, blank/corrupt plots); "
         "do not loop more than 2 rounds on non-blocking spacing/hyphenation warnings — once blocking_count is 0, proceed to review_result and deliver_result. "

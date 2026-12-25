@@ -293,6 +293,52 @@ class TestV213M2PipelineErgonomics(unittest.TestCase):
         self.assertEqual(r_alive["kind"], "remote_ssh")
         self.assertFalse(r_dead["alive"])
 
+    def test_2_4_high_dpi_figure_auto_downsampled_in_transit_preserving_original_sha(self) -> None:
+        from PIL import Image
+        from simple_ar.integrations.llm import MAX_VISION_PIXELS
+        from simple_ar.reviewing.visual import run_visual_review
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hi_dpi = root / "fig_300dpi.png"
+            # 3000 x 2000 = 6,000,000 pixels > MAX_VISION_PIXELS (4,194,304)
+            Image.new("RGB", (3000, 2000), color=(40, 90, 160)).save(hi_dpi, format="PNG")
+            orig_bytes = hi_dpi.read_bytes()
+
+            sent_dims: list[tuple[int, int]] = []
+
+            class _FakeVisionClient:
+                def connection_binding(self):
+                    return {"profile": "fake-vision"}
+
+                def effective_output_limit(self):
+                    return 1024
+
+                def ask_json(self, system, user, *, label, max_output_tokens, image_paths=()):
+                    for p in image_paths:
+                        with Image.open(p) as im:
+                            sent_dims.append((im.width, im.height))
+                            assert im.width * im.height <= MAX_VISION_PIXELS
+                    return {"findings": []}
+
+            out_dir = root / "review_out"
+            report = run_visual_review(
+                client=_FakeVisionClient(),
+                image_paths=(hi_dpi,),
+                goal="Check 300 DPI plot legibility",
+                output_dir=out_dir,
+            )
+            # Sent image was cleanly downsampled under MAX_VISION_PIXELS
+            self.assertEqual(len(sent_dims), 1)
+            self.assertLessEqual(sent_dims[0][0] * sent_dims[0][1], MAX_VISION_PIXELS)
+            # Original disk figure and saved provenance snapshot remain untouched and byte-identical
+            self.assertEqual(hi_dpi.read_bytes(), orig_bytes)
+            self.assertEqual((out_dir / "source-0.png").read_bytes(), orig_bytes)
+            # Metadata honestly discloses transport resizing
+            resized_meta = report["metadata"].get("vlm_transport_resized")
+            self.assertIsNotNone(resized_meta)
+            self.assertEqual(resized_meta[0]["original_size"], [3000, 2000])
+
 
 if __name__ == "__main__":
     unittest.main()

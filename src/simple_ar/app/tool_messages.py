@@ -1592,12 +1592,14 @@ class _ToolMessagesMixin:
                 system_text=prefix[0]['content'],base_context=context,
                 turn_blocks=[block if position>=boundary else [] for position,block in enumerate(blocks)],
                 observations=working_rows, schema_tokens=schema_cost,context_token_target=target,
-                steady_working_target=(min(target, max(48000, (target * 3) // 5))
+                steady_working_target=(min(target, max(48000, (target * 4) // 5))
                     if config.get('context_checkpoint_policy') == 'economic.v3' else None),
                 recent_turn_floor=(3 if config.get('context_checkpoint_policy') == 'economic.v3' else 0),
-                observation_mask_after_turns=(3 if config.get('context_checkpoint_policy') == 'economic.v3' else 0),
-                hysteresis_high_ratio=(0.75 if config.get('context_checkpoint_policy') == 'economic.v3' else None),
-                hysteresis_low_ratio=(0.45 if config.get('context_checkpoint_policy') == 'economic.v3' else None),
+                observation_mask_after_turns=(4 if config.get('context_checkpoint_policy') == 'economic.v3' else 0),
+                observation_mask_min_bytes=8192,
+                observation_mask_pressure_ratio=(0.70 if config.get('context_checkpoint_policy') == 'economic.v3' else 0.0),
+                hysteresis_high_ratio=(0.85 if config.get('context_checkpoint_policy') == 'economic.v3' else None),
+                hysteresis_low_ratio=(0.55 if config.get('context_checkpoint_policy') == 'economic.v3' else None),
                 native_observations=native_observations if receipt_supply else None,
                 preserve_material_observations=False,
                 working_set_policy=(config.get('working_set_policy', 'recent.v6')

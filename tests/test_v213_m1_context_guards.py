@@ -166,6 +166,45 @@ class TestV213M1ContextGuards(unittest.TestCase):
         self.assertNotIn("masked_observation", tool_msgs[2]["content"])
         self.assertNotIn("masked_observation", tool_msgs[4]["content"])
 
+        # Pressure-gated masking: below 70% of a 128k window, masking stays OFF (preserves KV cache & avoids re-reads)
+        _, meta_quiet = select_working_context(
+            user_requests=["Continue"],
+            system_text="System",
+            base_context={"resources": {}},
+            turn_blocks=blocks,
+            observations=[],
+            schema_tokens=50,
+            context_token_target=128000,
+            estimate_tokens=_approx_tokens,
+            observation_mask_after_turns=3,
+            observation_mask_min_bytes=2048,
+            observation_mask_pressure_ratio=0.70,
+        )
+        self.assertFalse(meta_quiet["masking_active"])
+        self.assertEqual(meta_quiet["masked_turns"], [])
+
+        # Above 70% of a tight 6500-token window, masking activates automatically and retains masked older turns
+        _, meta_pressured = select_working_context(
+            user_requests=["Continue"],
+            system_text="System",
+            base_context={"resources": {}},
+            turn_blocks=blocks,
+            observations=[],
+            schema_tokens=50,
+            context_token_target=6500,
+            estimate_tokens=_approx_tokens,
+            material_policy="working",
+            require_work_notes=True,
+            fit_work_notes=True,
+            sparse_handoffs=True,
+            processed_turns=[],
+            observation_mask_after_turns=3,
+            observation_mask_min_bytes=2048,
+            observation_mask_pressure_ratio=0.70,
+        )
+        self.assertTrue(meta_pressured["masking_active"])
+        self.assertIn(1, meta_pressured["masked_turns"])
+
     def test_1_4_hysteresis_compaction_holds_below_high_water_and_triggers_above(self) -> None:
         # Low utilization: 5 small turns well under 75% of 10000 tokens -> NO compaction triggered
         small_blocks = [_turn_block(i, "write_file", "x" * 200) for i in range(5)]
