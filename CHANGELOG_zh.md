@@ -12,16 +12,18 @@
 - **长会话上下文与防失忆五项工程兜底（`core/context_guards.py`、`core/working_context.py`、`app/tool_messages.py`）**：
   - **短期轨迹保底（`recent_turn_floor=3`）**：在可选历史大文件准入前优先锁定最近 3 轮完整交互（`T / T-1 / T-2`），彻底避免旧大文件将近期轨迹挤出造成“逐轮失忆”。
   - **确定性近期动作速查表（`build_runtime_state_card`）**：直接从不可变审计日志投影最近 12 次工具调用（`turn | tool | target | status | sha`）至 `base_context['recent_actions_card']`（~250–350 tokens，零模型幻觉，永不被大文件挤掉）。
-  - **旧工具输出衰减（`mask_stale_tool_block`、`observation_mask_after_turns=3`）**：将 3 轮以前超过 2 KiB 的成功工具返回在内存中无损折叠为紧凑指针桩（保留路径、记录定位、原字节数与 SHA-256），同时 100% 保留近 3 轮原文、全部错误/阻断信息、复审交付记录及思考模型 `reasoning_content`。
-  - **高低水位滞回压缩（`hysteresis_high_ratio=0.75`、`hysteresis_low_ratio=0.45`）**：在上下文达到 75% 高水位前保持 Prompt 前缀字节稳定以提升服务端 KV Prompt Cache 命中率，触发后一次性压回 45% 低水位。
+  - **压力门控的旧工具输出衰减（`mask_stale_tool_block`、`observation_mask_after_turns=4`、`observation_mask_min_bytes=8192`、`observation_mask_pressure_ratio=0.70`）**：在上下文占用未达 70% 前保持历史 100% 原文与 KV Prompt Cache 前缀字节稳定；仅在超过 70% 压力阈值后，才将 4 轮以前超过 8 KiB 的成功工具返回折叠为紧凑指针桩（保留路径、记录定位、原字节数与 SHA-256），始终完整保留近期轮次、错误/阻断信息、复审交付记录与思考模型 `reasoning_content`。
+  - **高上下文利用率与滞回压缩（`steady_working_target=80%`、`hysteresis_high_ratio=0.85`、`hysteresis_low_ratio=0.55`）**：将主控与独立复核的稳态工作集上限从 60% 提升至 80%；在 85% 高水位前保持前缀字节稳定以最大化 KV Cache 命中率，触发后一次性压回 55% 低水位。
   - **通用重复调用检测（`detect_stuck_loop`）**：完全领域无关的循环检测器，当连续多轮在输入文件哈希未变的前提下以完全相同参数重复调用同一工具时，自动注入单行 `stuck_loop_notice` 运行时提醒（有真实文件修改介入后自动解除）。
 - **`export_report` 原生 `.tex` PDF 编译（`report/export.py:export_tex_report`、`tools/publication.py`）**：零 Pandoc 直接编译手写 `.tex` 稿件（如 `acmart` 双栏论文），自动识别 `pdflatex`/`xelatex`（CJK/ctex 自动选 `xelatex`）、自动绑定 `references.bib`、本地 `\input{...}` 章节文件与 `\includegraphics` 矢量图，原生获得字节绑定 PDF + TeX + HTML 全套出版溯源。
 - **中断进程恢复前活体探活（`core/process.py:probe_process_liveness`、`ui.py`）**：在 `reconcile_interrupted_process` 封存 `running` 进程前，自动探测本地 OS PID（Windows `OpenProcess` / POSIX `kill(pid, 0)`）及可选远端 SSH PID/PGID 存活状态，除非显式传 `force=True`，防止误判仍在运行的长时间训练任务。
 
 ### 优化
 
+- **高 DPI 图像透明传输降采样（`reviewing/visual.py`、`tools/visual.py`）**：`inspect_images` 遇到超过 419 万像素的高分辨率出版级图表时，自动在传输层使用 Lanczos 无损比例降采样送入 VLM 审图，同时保持工作区原图与 SHA-256 绑定原封不动，并在 `metadata.vlm_transport_resized` 透明披露尺寸，彻底消除因像素超限被迫写脚本重缩放的无效轮次。
+- **独立复核轮次封顶与脚本合并约束（`tools/inspection_messages.py`、`tools/inspection.py`）**：将独立复核的工具探索轮次明确封顶为首审 `8` 轮、增量复审 `4` 轮（由 `force_close` 强制收口并在复核系统提示前置告知），同时引导将多项数值/HTML/PDF/哈希核查合并为一个验证脚本，防止单次复核通过拆写微型脚本耗尽全任务共享请求预算。
 - **arXiv 跨实例进程级节流与 429 跨源回退提示（`literature/arxiv_client.py`）**：在进程全局强制 3.0s 最小请求间隔（跨不同 `ArxivSearchClient` 实例生效），并在 429 限流与熔断提示中明确引导切换 `openalex` / `Crossref`，减少触发限流与绕路爬虫。
-- **缺失 Pandoc / TeX 的清晰路径指引（`report/export.py`）**：报错文案明确区分免依赖的 `format='html'`、原生 `.tex` 编译以及远端编译主机路径。
+- **更清晰的出版与文献摄取工具提示（`report/export.py`、`tools/publication.py`、`research/documents/ingest.py`）**：明确缺失 Pandoc/TeX 的替代路径、直接编译 `.tex` 时省略 `layout`/`template` 的说明，以及 `find_source_passages` 误传搜索列表文件而非 `document_bundle.v1` 时的可操作指引。
 
 ## 2026-12-25（v2.12）
 

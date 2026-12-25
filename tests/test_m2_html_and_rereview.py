@@ -154,10 +154,82 @@ class M2IncrementalReviewDedupTests(unittest.TestCase):
             sys_prompt = gw._system(saved)
             self.assertIn("incremental re-review", sys_prompt)
             self.assertIn("unchanged_since_prior_review", sys_prompt)
+            self.assertIn("ONE consolidated script", sys_prompt)
+            self.assertIn("at most 4 tool rounds", sys_prompt)
 
             # First-round review (no revision_sources) must NOT inject re-review guidance.
             saved_first = {k: v for k, v in saved.items() if k != "revision_sources"}
-            self.assertNotIn("incremental re-review", gw._system(saved_first))
+            first_prompt = gw._system(saved_first)
+            self.assertNotIn("incremental re-review", first_prompt)
+            self.assertIn("at most 8 tool rounds", first_prompt)
+            self.assertEqual(gw._review_round_limit(saved_first), 8)
+            self.assertEqual(gw._review_round_limit(saved), 4)
+
+    def test_bounded_review_rounds_enforce_force_close(self) -> None:
+        from unittest.mock import patch
+        from simple_ar.tools.inspection import InspectionToolGateway
+        from simple_ar.tools.inspection_contracts import InspectionRequest, _WORK_MATERIAL_POLICIES
+        from simple_ar.tools.specs import GOAL_WORK_METHOD
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "task"
+            root.mkdir()
+            workspace = WorkspaceToolGateway(root, {}, None)
+            mat_policy = sorted(_WORK_MATERIAL_POLICIES)[0]
+            gw = InspectionToolGateway(
+                root,
+                workspace,
+                lambda _purpose: None,
+                protocol="subjects.v3",
+                coverage_policy="offered.v2",
+                work_method=GOAL_WORK_METHOD,
+                work_lifecycle="integrated.v3",
+                material_policy=mat_policy,
+                execution_protocol="shared.v2",
+            )
+            req = InspectionRequest(goal="Review delivery", targets=["report.md"])
+            base_saved = {
+                "identity": "rev-cap",
+                "prior_required": [],
+                "execution_protocol": "shared.v2",
+                "inspection_material_policy": mat_policy,
+                "coverage_policy": "offered.v2",
+                "targets": [],
+                "evidence": [],
+                "source_rounds": {},
+            }
+            captured: list[bool] = []
+
+            class _FakeConversation:
+                def __init__(self, _client):
+                    pass
+
+                def prepare(self, _project, **kwargs):
+                    captured.append(bool(kwargs.get("force_close")))
+                    return SimpleNamespace(force_close=kwargs.get("force_close"))
+
+            client = SimpleNamespace(_settings=SimpleNamespace(context_input_tokens=128000))
+            with patch("simple_ar.app.professional_conversation.ProfessionalConversation", _FakeConversation):
+                # Initial review: round 7 (<8) keeps tools open; round 8 forces close
+                gw._prepare_conversation_round(
+                    base_saved, req, [], [], {"type": "function"}, {"role": "user", "content": "close"},
+                    client, 7, [65536],
+                )
+                gw._prepare_conversation_round(
+                    base_saved, req, [], [], {"type": "function"}, {"role": "user", "content": "close"},
+                    client, 8, [65536],
+                )
+                # Incremental re-review: round 3 (<4) keeps tools open; round 4 forces close
+                re_saved = {**base_saved, "revision_sources": ["report.md"]}
+                gw._prepare_conversation_round(
+                    re_saved, req, [], [], {"type": "function"}, {"role": "user", "content": "close"},
+                    client, 3, [65536],
+                )
+                gw._prepare_conversation_round(
+                    re_saved, req, [], [], {"type": "function"}, {"role": "user", "content": "close"},
+                    client, 4, [65536],
+                )
+            self.assertEqual(captured, [False, True, False, True])
 
     def test_latex_cross_references_and_modern_html_typography(self) -> None:
         from simple_ar.report.html_export import export_html_report

@@ -33,42 +33,46 @@ def _prepare_vlm_transport_image(
     are downsampled cleanly with Lanczos resampling and disclosed in metadata.
     """
     raw = source_snapshot.read_bytes()
-    with Image.open(BytesIO(raw)) as img:
-        fmt = img.format
-        if fmt not in {"PNG", "JPEG", "WEBP"} or getattr(img, "is_animated", False):
-            return source_snapshot, None
-        orig_w, orig_h = img.width, img.height
-        orig_pixels = orig_w * orig_h
-        if orig_pixels > _MAX_SOURCE_DECODE_PIXELS:
-            return source_snapshot, None
-        needs_resize = orig_pixels > MAX_VISION_PIXELS or len(raw) > per_image_max_bytes
-        if not needs_resize:
-            return source_snapshot, None
-        img.load()
-        # Scale down to safely fit under MAX_VISION_PIXELS (target ~3.6M px) while preserving aspect ratio
-        target_pixels = int(MAX_VISION_PIXELS * 0.88)
-        scale = min(1.0, math.sqrt(target_pixels / max(1, orig_pixels)))
-        new_w = max(1, int(round(orig_w * scale)))
-        new_h = max(1, int(round(orig_h * scale)))
-        resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS) if scale < 1.0 else img.copy()
-        transport_path = output_dir / f"vlm-{index}.png"
-        buf = BytesIO()
-        resized.save(buf, format="PNG", optimize=True)
-        # If PNG still exceeds per-image byte cap, gently step down dimensions until it fits
-        while buf.tell() > per_image_max_bytes and new_w > 400 and new_h > 400:
-            new_w = max(1, int(new_w * 0.8))
-            new_h = max(1, int(new_h * 0.8))
-            resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+    try:
+        with Image.open(BytesIO(raw)) as img:
+            fmt = img.format
+            if fmt not in {"PNG", "JPEG", "WEBP"} or getattr(img, "is_animated", False):
+                return source_snapshot, None
+            orig_w, orig_h = img.width, img.height
+            orig_pixels = orig_w * orig_h
+            if orig_pixels > _MAX_SOURCE_DECODE_PIXELS:
+                return source_snapshot, None
+            needs_resize = orig_pixels > MAX_VISION_PIXELS or len(raw) > per_image_max_bytes
+            if not needs_resize:
+                return source_snapshot, None
+            img.load()
+            # Scale down to safely fit under MAX_VISION_PIXELS (target ~3.6M px) while preserving aspect ratio
+            target_pixels = int(MAX_VISION_PIXELS * 0.88)
+            scale = min(1.0, math.sqrt(target_pixels / max(1, orig_pixels)))
+            new_w = max(1, int(round(orig_w * scale)))
+            new_h = max(1, int(round(orig_h * scale)))
+            resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS) if scale < 1.0 else img.copy()
+            transport_path = output_dir / f"vlm-{index}.png"
             buf = BytesIO()
             resized.save(buf, format="PNG", optimize=True)
-        transport_path.write_bytes(buf.getvalue())
-        return transport_path, {
-            "image": source_snapshot.name,
-            "original_size": [orig_w, orig_h],
-            "sent_size": [new_w, new_h],
-            "original_bytes": len(raw),
-            "sent_bytes": buf.tell(),
-        }
+            # If PNG still exceeds per-image byte cap, gently step down dimensions until it fits
+            while buf.tell() > per_image_max_bytes and new_w > 400 and new_h > 400:
+                new_w = max(1, int(new_w * 0.8))
+                new_h = max(1, int(new_h * 0.8))
+                resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                buf = BytesIO()
+                resized.save(buf, format="PNG", optimize=True)
+            transport_path.write_bytes(buf.getvalue())
+            return transport_path, {
+                "image": source_snapshot.name,
+                "original_size": [orig_w, orig_h],
+                "sent_size": [new_w, new_h],
+                "original_bytes": len(raw),
+                "sent_bytes": buf.tell(),
+            }
+    except (OSError, ValueError, Image.DecompressionBombError):
+        # Defer strict image rejection to LLMClient._image_inputs at the transport boundary.
+        return source_snapshot, None
 
 
 def _dedupe_findings(rows: list[ReviewFinding]) -> list[ReviewFinding]:
