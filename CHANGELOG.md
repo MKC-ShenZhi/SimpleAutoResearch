@@ -5,6 +5,24 @@
 User-visible additions, improvements and fixes in reverse chronological order.
 See [Usage](docs/USAGE.md) for current instructions and [Showcase](docs/showcase/README.md) for evidence and limits.
 
+## Unreleased (v2.13 — M1 & M2)
+
+### Added
+
+- **Long-Horizon Context Engineering Safeguards (`core/context_guards.py`, `core/working_context.py`, `app/tool_messages.py`)**:
+  - **Short-Horizon Recent-Turn Floor (`recent_turn_floor=3`)**: protects the latest 3 non-empty turns (`T`, `T-1`, `T-2`) before optional preferred historical observations can fill the working ceiling, preventing large old artifacts from causing turn-to-turn amnesia.
+  - **Deterministic Runtime State Card (`build_runtime_state_card`)**: projects the latest 12 accepted journaled tool calls (`turn | tool | target | status | sha`) deterministically into `base_context['recent_actions_card']` (~250–350 tokens, zero LLM summarization, never evicted by file reads).
+  - **Observation Masking (`mask_stale_tool_block`, `observation_mask_after_turns=3`)**: folds oversized `ok` tool outputs (`> 2 KiB`) from older retained turns into compact pointer stubs (`path`, `record`, `original_bytes`, `original_sha256`) while keeping recent turns, errors/blocked outputs, review/delivery records, and assistant `reasoning_content` verbatim.
+  - **Hysteresis Compaction (`hysteresis_high_ratio=0.75`, `hysteresis_low_ratio=0.45`)**: holds prompt prefixes byte-stable below 75% window utilization to maximize KV prompt-cache reuse, then compacts oldest unprocessed turns down toward 45% once triggered.
+  - **Generic Repeated-Call Stuck Guard (`detect_stuck_loop`)**: domain-agnostic detector emitting a single-line advisory `stuck_loop_notice` when consecutive recent turns invoke the exact same `(tool, canonical_args)` on unchanged input file hashes (clears automatically after any intervening file edit).
+- **Native `.tex` PDF Compilation in `export_report` (`report/export.py:export_tex_report`, `tools/publication.py`)**: compiles authored `.tex` manuscripts (`\documentclass[sigconf,nonacm]{acmart}`, `article`, etc.) directly via sandboxed `pdflatex`/`xelatex + bibtex` with zero Pandoc required, automatically binding `references.bib`, workspace-local `\input{...}` companions, and `\includegraphics` targets (`prefer_raster=False`) for full byte-bound PDF + TeX + HTML dual-format provenance.
+- **Process Liveness Probing (`core/process.py:probe_process_liveness`, `ui.py`)**: checks local OS PID liveness (Windows `OpenProcess`/`GetExitCodeProcess` and POSIX `kill(pid, 0)`) and optional remote SSH PID/PGID liveness before `reconcile_interrupted_process` marks an orphaned `running` process as `stopped`, preventing accidental interruption of active long-running jobs unless `force=True`.
+
+### Improved
+
+- **Process-Wide arXiv Request Throttling & 429 Cross-Provider Fallback (`literature/arxiv_client.py`)**: enforces a process-wide 3.0s minimum interval across separate `ArxivSearchClient` instances and adds explicit cross-provider fallback guidance (`openalex` / `Crossref`) to `ArxivRateLimitError` messages.
+- **Clearer Missing-Pandoc / TeX Export Guidance (`report/export.py`)**: missing-Pandoc and missing-TeX errors now explicitly point to zero-dependency `export_report(..., format='html')`, direct `.tex` compilation, or configured remote TeX hosts.
+
 ## 2026-12-25 (v2.12)
 
 ### Added
