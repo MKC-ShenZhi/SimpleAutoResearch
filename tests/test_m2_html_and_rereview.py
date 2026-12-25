@@ -172,6 +172,7 @@ class M2IncrementalReviewDedupTests(unittest.TestCase):
 \begin{document}
 \section{Introduction}\label{sec:intro}
 See Section~\ref{sec:method}, \autoref{tab:results}, and Eq.~\eqref{eq:loss}.
+As Guo et al.\ note, ``modern nets''---unlike 1990--2000 baselines---gain $5\%$ accuracy (5\% overall).
 \section{Method}\label{sec:method}
 \begin{equation}\label{eq:loss}
 L = x^2
@@ -204,6 +205,11 @@ Acc & 0.8972 \\
             self.assertNotIn(r"\end{equation}", html_out)
             self.assertIn('class="math-block"', html_out)
             self.assertIn("L = x^2", html_out)
+            self.assertNotIn("et al.\\ ", html_out)
+            self.assertNotIn("<code>modern nets</code>", html_out)
+            self.assertIn("\u201cmodern nets\u201d\u2014unlike 1990\u20132000", html_out)
+            self.assertIn(r"$5\%$", html_out)
+            self.assertIn("(5% overall)", html_out)
 
     def test_latex_image_targets_prefer_raster_toggle(self) -> None:
         from simple_ar.report.html_export import latex_image_targets

@@ -875,7 +875,39 @@ def _latex_to_markdown_for_html(
         body,
     )
     body = re.sub(r"\\(?:begin|end)\{(?:figure\*?|table\*?|itemize|enumerate|description|center|quote|minipage)\}(?:\[[^\]]*\])*(?:\{[^}]*\})?", "", body)
+
+    # Collapse multi-line bullet continuations inside list items so Markdown does not split <li> + <p>
+    body = re.sub(r"(?m)^(- [^\n]+)\n(?![ \t]*(?:\n|- |##|\$\$|\||!\[))([ \t]+\S[^\n]*)", lambda m: f"{m.group(1)} {m.group(2).strip()}", body)
+
+    # Protect math spans ($...$, $$...$$) so LaTeX prose typography rules never corrupt KaTeX math
+    # (in particular, `\%` inside math MUST stay `\%` so KaTeX does not treat `%` as a comment!)
+    math_stash: list[str] = []
+
+    def _stash_math(match: re.Match[str]) -> str:
+        idx = len(math_stash)
+        math_stash.append(match.group(0))
+        return f"\x00MTH{idx}\x00"
+
+    body = re.sub(r"\$\$[\s\S]+?\$\$|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$", _stash_math, body)
+
+    # Prose-only LaTeX typography cleanup: quotes, dashes, control spaces, escaped punctuation
+    body = body.replace("``", "\u201c").replace("''", "\u201d")
+    body = re.sub(r"(?<![`\\])`([A-Za-z0-9])", "\u2018\\1", body)
+    body = re.sub(r"\\ +", " ", body)
+    # Convert em/en dashes outside Markdown table separator rows (`|---|---|`)
+    prose_lines: list[str] = []
+    for ln in body.splitlines():
+        if _is_table_separator(ln):
+            prose_lines.append(ln)
+        else:
+            ln = re.sub(r"(?<!-)---(?!-)", "\u2014", ln)
+            ln = re.sub(r"(?<!-)--(?!-)", "\u2013", ln)
+            prose_lines.append(ln)
+    body = "\n".join(prose_lines)
     body = body.replace("\\%", "%").replace("\\_", "_").replace("\\&", "&").replace("~", " ")
+
+    for idx, frag in enumerate(math_stash):
+        body = body.replace(f"\x00MTH{idx}\x00", frag)
 
     parts = []
     if tex_title:
