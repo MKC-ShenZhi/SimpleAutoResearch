@@ -200,6 +200,169 @@ Acc & 0.8972 \\
             self.assertIn('class="table-wrap"', html_out)
             self.assertIn("lining-nums tabular-nums", html_out)
             self.assertNotIn('"Georgia"', html_out)
+            self.assertNotIn(r"\begin{equation}", html_out)
+            self.assertNotIn(r"\end{equation}", html_out)
+            self.assertIn('class="math-block"', html_out)
+            self.assertIn("L = x^2", html_out)
+
+    def test_latex_image_targets_prefer_raster_toggle(self) -> None:
+        from simple_ar.report.html_export import latex_image_targets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "figs").mkdir()
+            (src / "figs" / "plot.pdf").write_bytes(b"%PDF-1.4\n")
+            (src / "figs" / "plot.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            tex = r"\includegraphics{figs/plot.pdf}"
+            self.assertEqual(latex_image_targets(tex, src, prefer_raster=True), ["figs/plot.png"])
+            self.assertEqual(latex_image_targets(tex, src, prefer_raster=False), ["figs/plot.pdf"])
+
+    def test_publication_request_html_theme_and_dual_format_delivery(self) -> None:
+        from pydantic import ValidationError
+        from simple_ar.core.capabilities import ArtifactStore
+        from simple_ar.tools.publication import PublicationRequest, PublicationToolGateway
+        from simple_ar.tools.workspace import WorkspaceToolGateway
+
+        # 1. theme schema validation
+        req_html = PublicationRequest(markdown="report.md", format="html", theme="technical_report")
+        self.assertEqual(req_html.theme, "technical_report")
+        with self.assertRaises(ValidationError):
+            PublicationRequest(markdown="report.md", theme="technical_report")
+
+        # 2. Dual-format delivery (PDF + HTML of the same current manuscript) + default compile_pdf=True on HTML
+        with tempfile.TemporaryDirectory() as tmp:
+            task_root = Path(tmp) / "task"
+            ws_dir = task_root / "workspace"
+            ws_dir.mkdir(parents=True)
+            (ws_dir / "report.md").write_text("# Dual Report\n\nMeasured value: 0.912.\n", encoding="utf-8")
+
+            ws = WorkspaceToolGateway(task_root, {}, None)
+            pub = PublicationToolGateway(task_root, ws, None, work_lifecycle="integrated.v3")
+
+            # Export HTML omitting compile_pdf (defaults to True) + explicit theme='engineering_rfc'
+            html_res = pub.call(
+                "export_report",
+                {"markdown": "report.md", "format": "html", "theme": "engineering_rfc"},
+                identity="exp-html-1",
+            )
+            self.assertEqual(html_res.status, "ok", html_res.error)
+            html_index = ws_dir / "publications" / "exp-html-1" / "index.html"
+            self.assertTrue(html_index.is_file())
+            self.assertEqual(html_res.data["manifest"]["theme"], "engineering_rfc")
+
+            # Single-format HTML delivery passes _bound_publication even though compile_pdf defaulted to True
+            obs = [html_res.model_dump()]
+            verified_html = pub.check_requested_delivery(
+                obs,
+                ["report.md", "publications/exp-html-1/index.html", "publications/exp-html-1/export.json"],
+                formats=["html"],
+                manuscript="report.md",
+            )
+            self.assertIn(html_index.resolve(), verified_html)
+
+            # Byte-identical HTML copy in workspace root also satisfies HTML delivery
+            (ws_dir / "report.html").write_bytes(html_index.read_bytes())
+            verified_copy = pub.check_requested_delivery(
+                obs,
+                ["report.md", "report.html"],
+                formats=["html"],
+                manuscript="report.md",
+            )
+            self.assertIn((ws_dir / "report.html").resolve(), verified_copy)
+
+            # HTML alone must NEVER satisfy a PDF requirement
+            with self.assertRaises(ValueError):
+                pub.check_requested_delivery(
+                    obs,
+                    ["report.md", "publications/exp-html-1/index.html"],
+                    formats=["pdf", "html"],
+                    manuscript="report.md",
+                )
+
+            # Synthesize a valid byte-bound compiled PDF publication for the same report.md
+            pdf_proj = ws_dir / "publications" / "exp-pdf-1"
+            pdf_proj.mkdir(parents=True)
+            (pdf_proj / "main.pdf").write_bytes(b"%PDF-1.4\n1 0 obj<<>>endobj\n")
+            (pdf_proj / "main.tex").write_text("\\documentclass{article}\\begin{document}Hi\\end{document}\n", encoding="utf-8")
+            (pdf_proj / "source.md").write_text("# Dual Report\n\nMeasured value: 0.912.\n", encoding="utf-8")
+            import hashlib
+            md_sha = hashlib.sha256((ws_dir / "report.md").read_bytes()).hexdigest()
+            pdf_manifest = {
+                "status": "compiled",
+                "compiled": True,
+                "format": "latex",
+                "consumed_inputs": {
+                    "report.md": md_sha,
+                    "references.bib": None,
+                    "figures/figures_manifest.json": None,
+                },
+            }
+            ArtifactStore(pdf_proj).write_json("export.json", pdf_manifest)
+            pdf_hashes = ws.artifact_hashes([
+                "publications/exp-pdf-1/main.pdf",
+                "publications/exp-pdf-1/main.tex",
+                "publications/exp-pdf-1/source.md",
+                "publications/exp-pdf-1/export.json",
+            ])
+            pdf_owner = ArtifactStore(task_root / "tools" / "publications" / "exp-pdf-1")
+            pdf_saved = {
+                "markdown": "report.md",
+                "title": "",
+                "compile_pdf": True,
+                "inputs": {
+                    "report.md": md_sha,
+                    "references.bib": None,
+                    "figures/figures_manifest.json": None,
+                },
+                "image_binding_version": 2,
+                "output_binding_version": 1,
+                "technical_rendering": "natural",
+                "consumer_contract": "publication_bytes.v1",
+            }
+            pdf_result = {
+                "project": "workspace/publications/exp-pdf-1",
+                "manifest": pdf_manifest,
+                "artifact_sha256": pdf_hashes,
+                "consumer_contract": "publication_bytes.v1",
+            }
+            pdf_owner.write_json("request.json", pdf_saved)
+            pdf_owner.write_json("result.json", pdf_result)
+            obs.append({
+                "tool_name": "export_report",
+                "status": "ok",
+                "data": pdf_result,
+            })
+
+            verified_dual = pub.check_requested_delivery(
+                obs,
+                [
+                    "report.md",
+                    "publications/exp-pdf-1/main.pdf",
+                    "publications/exp-pdf-1/main.tex",
+                    "publications/exp-pdf-1/source.md",
+                    "publications/exp-pdf-1/export.json",
+                    "publications/exp-html-1/index.html",
+                    "publications/exp-html-1/export.json",
+                ],
+                formats=["pdf", "html"],
+                manuscript="report.md",
+            )
+            self.assertIn((pdf_proj / "main.pdf").resolve(), verified_dual)
+            self.assertIn(html_index.resolve(), verified_dual)
+
+            # Mutating report.md after export must invalidate dual-format delivery
+            (ws_dir / "report.md").write_text("# Dual Report\n\nTampered value: 0.999.\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                pub.check_requested_delivery(
+                    obs,
+                    [
+                        "report.md",
+                        "publications/exp-pdf-1/main.pdf",
+                        "publications/exp-html-1/index.html",
+                    ],
+                    formats=["pdf", "html"],
+                    manuscript="report.md",
+                )
 
 
 if __name__ == "__main__":

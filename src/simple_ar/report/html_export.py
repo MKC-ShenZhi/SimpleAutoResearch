@@ -474,12 +474,27 @@ def _parse_bibtex_entries(bib_path: Path) -> dict[str, str]:
     return entries
 
 
-def _resolve_latex_graphic_target(target: str, source_dir: Path) -> str:
-    """Resolve a LaTeX \\includegraphics path to a web-embeddable image when a sibling raster exists."""
+def _resolve_latex_graphic_target(target: str, source_dir: Path, *, prefer_raster: bool = True) -> str:
+    """Resolve a LaTeX \\includegraphics path.
+
+    When ``prefer_raster=True`` (HTML export), prefer a sibling browser-embeddable
+    raster image when the source references a ``.pdf`` or extensionless path.
+    When ``prefer_raster=False`` (external PDF provenance), preserve explicit
+    extensions and resolve extensionless names in standard pdfLaTeX order.
+    """
     cleaned = target.strip()
     p = source_dir / cleaned
-    if p.suffix.lower() == ".pdf" or not p.suffix:
-        for ext in (".png", ".jpg", ".jpeg", ".svg", ".webp"):
+    if prefer_raster:
+        if p.suffix.lower() == ".pdf" or not p.suffix:
+            for ext in (".png", ".jpg", ".jpeg", ".svg", ".webp"):
+                alt = p.with_suffix(ext)
+                if alt.is_file():
+                    return alt.relative_to(source_dir).as_posix()
+        return cleaned
+    if p.suffix and p.is_file():
+        return cleaned
+    if not p.suffix:
+        for ext in (".pdf", ".png", ".jpg", ".jpeg"):
             alt = p.with_suffix(ext)
             if alt.is_file():
                 return alt.relative_to(source_dir).as_posix()
@@ -508,14 +523,14 @@ def _expand_latex_inputs(tex_text: str, source_dir: Path, *, depth: int = 0) -> 
     return re.sub(r"\\input\{([^}]+)\}", _repl, tex_text)
 
 
-def latex_image_targets(tex_text: str, source_dir: Path) -> list[str]:
+def latex_image_targets(tex_text: str, source_dir: Path, *, prefer_raster: bool = True) -> list[str]:
     """Extract unique resolved image targets referenced by \\includegraphics in LaTeX."""
     expanded = _expand_latex_inputs(tex_text, source_dir)
     lines = [re.sub(r"(?<!\\)%.*$", "", ln) for ln in expanded.splitlines()]
     clean = "\n".join(lines)
     targets: list[str] = []
     for match in re.finditer(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", clean):
-        resolved = _resolve_latex_graphic_target(match.group(1), source_dir)
+        resolved = _resolve_latex_graphic_target(match.group(1), source_dir, prefer_raster=prefer_raster)
         if resolved and resolved not in targets:
             targets.append(resolved)
     return targets
@@ -816,6 +831,28 @@ def _latex_to_markdown_for_html(
         return f"\n\n![Figure]({target})\n\n"
 
     body = re.sub(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", _img_repl, body)
+
+    # Convert display math environments into KaTeX-compatible $$ ... $$ blocks
+    def _eq_repl(match: re.Match[str]) -> str:
+        inner = match.group(1).strip()
+        return f"\n\n$$\n{inner}\n$$\n\n" if inner else ""
+
+    def _aligned_repl(match: re.Match[str]) -> str:
+        env = match.group(1).rstrip("*")
+        inner = match.group(2).strip()
+        if not inner:
+            return ""
+        katex_env = {"align": "aligned", "gather": "gathered"}.get(env, env)
+        return f"\n\n$$\n\\begin{{{katex_env}}}\n{inner}\n\\end{{{katex_env}}}\n$$\n\n"
+
+    body = re.sub(r"\\begin\{equation\*?\}(.*?)\\end\{equation\*?\}", _eq_repl, body, flags=re.DOTALL)
+    body = re.sub(
+        r"\\begin\{(align\*?|aligned|gather\*?|gathered|multline\*?)\}(.*?)\\end\{\1\}",
+        _aligned_repl,
+        body,
+        flags=re.DOTALL,
+    )
+    body = re.sub(r"\\\[(.*?)\\\]", _eq_repl, body, flags=re.DOTALL)
 
     # Structural blocks
     body = re.sub(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", r"\n\n## Abstract\n\n\1\n\n", body, flags=re.DOTALL)

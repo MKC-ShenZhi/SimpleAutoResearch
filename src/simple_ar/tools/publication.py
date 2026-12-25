@@ -87,6 +87,9 @@ class PublicationRequest(BaseModel):
     format: Literal['latex', 'html'] | None = Field(default=None,
         exclude_if=lambda value: value is None,
         description='Optional export format. Omit or set "latex" for the standard TeX/PDF exporter. Set "html" for the built-in pure-Python self-contained academic HTML exporter (supports both `.md` and `.tex` + `references.bib`, Base64-embeds figures, renders tables/math/verification badges, zero Pandoc/LaTeX required — do not write custom HTML converter scripts). HTML export never satisfies an explicit PDF requirement.')
+    theme: Literal['academic_paper', 'technical_report', 'engineering_rfc', 'systematic_review'] | None = Field(default=None,
+        exclude_if=lambda value: value is None,
+        description='Optional HTML visual theme when format="html": "academic_paper" (default), "technical_report", "engineering_rfc", or "systematic_review".')
     layout: Literal['article', 'acm'] | None = Field(default=None,
         exclude_if=lambda value: value is None,
         description='Built-in layout: article is a single-column report; acm is the ACM manuscript. Article selects pdfLaTeX or XeLaTeX with CTeX/Fandol from the content. Choose layout or a trusted template; omit both for historical ACM. This does not request export or certify quality.')
@@ -108,6 +111,8 @@ class PublicationRequest(BaseModel):
     def validate_preview(self) -> PublicationRequest:
         if self.layout is not None and self.template is not None:
             raise ValueError('Choose a built-in layout or a supplied template, not both')
+        if self.theme is not None and self.format != 'html':
+            raise ValueError('theme is only supported with format="html"')
         if self.format == 'html':
             if self.template is not None or self.layout is not None:
                 raise ValueError('format="html" cannot be combined with LaTeX layout or template')
@@ -194,7 +199,11 @@ def export_input_binding(source: Path, request: ExportRequest, *, output_root: P
         if source.suffix.lower() == '.tex':
             from simple_ar.report.html_export import latex_image_targets
 
-            targets = latex_image_targets(source.read_text(encoding='utf-8'), root)
+            targets = latex_image_targets(
+                source.read_text(encoding='utf-8'),
+                root,
+                prefer_raster=(request.format == 'html'),
+            )
         else:
             targets = report_image_targets(source.read_text(encoding='utf-8'))
         manifest_path = root / 'figures/figures_manifest.json'
@@ -491,13 +500,15 @@ class PublicationToolGateway:
                 or saved.get('consumer_contract') != data.get('consumer_contract')):
             raise ValueError('Publication consumer contract differs from its bound result')
         if _general_conversion(saved):
+            is_html = request.format == 'html'
             if (saved.get('output_binding_version') != 1 or not isinstance(manifest.get('consumed_inputs'), dict)
                     or manifest.get('status') not in {'exported', 'compiled'}
-                    or request.compile_pdf and manifest.get('compiled') is not True
-                    or request.checks is not None and (manifest.get('compiled') is not True
-                        or manifest.get('checks', {}).get('status') != 'passed')
-                    or request.render_preview and (manifest.get('compiled') is not True
-                        or manifest.get('pdf_preview', {}).get('rendered') is not True)):
+                    or (is_html and manifest.get('format') != 'html')
+                    or (not is_html and request.compile_pdf and manifest.get('compiled') is not True)
+                    or (not is_html and request.checks is not None and (manifest.get('compiled') is not True
+                        or manifest.get('checks', {}).get('status') != 'passed'))
+                    or (not is_html and request.render_preview and (manifest.get('compiled') is not True
+                        or manifest.get('pdf_preview', {}).get('rendered') is not True))):
                 raise ValueError('General publication has no successful bound rendering/check outcome')
         else:
             self.workspace.check_artifact_producers(os.path.abspath(source.parent / key)
@@ -577,15 +588,21 @@ class PublicationToolGateway:
 
         A Markdown-only report needs no export. If publication files are in the
         delivery, their provenance still matters even without TeX/PDF formats.
+        Multi-format deliveries (e.g. compiled PDF + standalone HTML of the same
+        manuscript version) are validated per format against current disk bytes.
         The legacy canonical-report caller retains check_report_delivery and its
         stronger authoring identity. A proposed export is only a preflight;
         actual outputs are checked again after production.
         """
-        external = (self.work_lifecycle == 'integrated.v3' and proposed is None
-                    and 'pdf' in formats and 'tex' not in formats and manuscript is not None
-                    and any(self.workspace.resolve(path).suffix.lower() == '.pdf' for path in artifacts))
-        if not set(formats) - {'markdown'} and not external:
-            delivered = {self.workspace.resolve(path) for path in artifacts}
+        delivered = {self.workspace.resolve(path) for path in artifacts}
+        source_path = self.workspace.resolve(manuscript) if manuscript is not None else None
+        external_allowed = (
+            self.work_lifecycle == 'integrated.v3' and proposed is None
+            and 'pdf' in formats and source_path is not None
+            and ('tex' not in formats or (source_path.suffix.lower() == '.tex' and source_path in delivered))
+            and any(path.suffix.lower() == '.pdf' for path in delivered)
+        )
+        if not set(formats) - {'markdown'} and not external_allowed:
             published = any(row.get('tool_name') == 'export_report' and row.get('status') == 'ok'
                 and row.get('data', {}).get('project')
                 and any(path.is_relative_to(self.workspace.resolve(row['data']['project']))
@@ -596,10 +613,17 @@ class PublicationToolGateway:
             return self.check_report_delivery(observations, None, artifacts,
                 formats=formats, manuscript=manuscript, proposed=proposed)
         except ValueError as builtin_error:
-            if not external:
+            if not external_allowed:
                 raise
             try:
-                return self._external_pdf_delivery(artifacts, manuscript)
+                verified = self._external_pdf_delivery(artifacts, manuscript)
+                if 'html' in formats:
+                    verified = verified | self.check_report_delivery(
+                        observations, None, artifacts, formats=['html'], manuscript=manuscript, proposed=None
+                    )
+                if 'tex' in formats and source_path is not None and source_path.suffix.lower() == '.tex':
+                    verified = verified | {source_path}
+                return verified
             except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
                 raise ValueError(f'{builtin_error} External publication: {exc}') from exc
 
@@ -685,6 +709,18 @@ class PublicationToolGateway:
                 raise ValueError('The declared PDF obligation requires compilation')
             return set()  # Recheck actual owner results before terminal commit.
         delivered = {self.workspace.resolve(path) for path in artifacts}
+        requested = set(formats) - {'markdown'}
+        delivered_html_digests: dict[str, Path] = {}
+        if 'html' in requested:
+            for path in delivered:
+                if path.suffix.lower() in {'.html', '.htm'} and path.is_file():
+                    try:
+                        with path.open('rb') as handle:
+                            delivered_html_digests[hashlib.file_digest(handle, 'sha256').hexdigest()] = path
+                    except OSError:
+                        pass
+        satisfied: set[str] = set()
+        verified_paths: set[Path] = set()
         failures = []
         for row in observations:
             data = row.get('data') or {}
@@ -696,17 +732,35 @@ class PublicationToolGateway:
                 project = self.workspace.resolve(data['project'])
             except (ValueError,OSError,TypeError):
                 continue  # An inaccessible historical project cannot select a delivery role.
+            row_is_html = data.get('manifest', {}).get('format') == 'html'
             # Select delivered publication roles before validating historical
             # inputs. A shared manuscript path can have many immutable exports.
-            if not any(path.is_relative_to(project) for path in delivered):
+            matched_html_copy: Path | None = None
+            if row_is_html and 'html' in requested:
+                idx_path = project / 'index.html'
+                if idx_path in delivered:
+                    matched_html_copy = idx_path
+                elif idx_path.is_file() and delivered_html_digests:
+                    idx_rel = f"{data['project']}/index.html"
+                    idx_digest = (data.get('artifact_sha256') or {}).get(idx_rel)
+                    if idx_digest and idx_digest in delivered_html_digests:
+                        matched_html_copy = delivered_html_digests[idx_digest]
+                if matched_html_copy is None:
+                    continue
+            elif not any(path.is_relative_to(project) for path in delivered):
                 continue
-            required = {project / 'main.pdf'} if 'pdf' in formats else set()
-            if 'html' in formats:
-                required.add(project / 'index.html')
-            if not required and 'tex' not in formats:
-                required.add(project / 'source.md')
-            if not required.issubset(delivered):
-                continue
+            if not requested:
+                required = {project / 'index.html'} if row_is_html else {project / 'source.md'}
+                if not required.issubset(delivered):
+                    continue
+            elif row_is_html:
+                if 'html' not in requested:
+                    continue
+            else:
+                if not (requested & {'pdf', 'tex'}):
+                    continue
+                if 'pdf' in requested and (project / 'main.pdf') not in delivered:
+                    continue
             try:
                 owner = ArtifactStore(self.root / 'tools/publications' / project.name)
                 saved, result = owner.read_json('request.json'), owner.read_json('result.json')
@@ -715,22 +769,40 @@ class PublicationToolGateway:
                         or result.get('report_identity') != identity):
                     continue
                 _, public = self._bound_publication(saved, result, data)
-                if 'pdf' in formats and data['manifest'].get('compiled') is not True:
-                    continue
-                if 'html' in formats and data['manifest'].get('format') != 'html':
-                    continue
-                if 'tex' in formats:
-                    required.update(self.workspace.resolve(path) for path in public)
-                if required.issubset(delivered) and all(path.is_file() for path in required):
-                    return {self.workspace.resolve(path) for path in public}
-                missing = sorted(str(path.relative_to(self.workspace.workspace)) for path in required-delivered)
-                if missing:
-                    failures.append('Requested report formats need the complete publication files: '
-                        + ', '.join(missing) + '. Deliver the exporter artifact set for an editable TeX project.')
+                pub_set = {self.workspace.resolve(path) for path in public}
+                if not requested:
+                    return pub_set
+                if row_is_html:
+                    idx_path = project / 'index.html'
+                    if idx_path.is_file() and matched_html_copy is not None and matched_html_copy.is_file():
+                        satisfied.add('html')
+                        verified_paths.update(pub_set)
+                        verified_paths.add(matched_html_copy)
+                else:
+                    row_required = {project / 'main.pdf'} if 'pdf' in requested else set()
+                    if 'pdf' in requested and data['manifest'].get('compiled') is not True:
+                        continue
+                    if 'tex' in requested:
+                        row_required.update(pub_set)
+                    if row_required.issubset(delivered) and all(path.is_file() for path in row_required):
+                        if 'pdf' in requested:
+                            satisfied.add('pdf')
+                        if 'tex' in requested:
+                            satisfied.add('tex')
+                        verified_paths.update(pub_set)
+                    else:
+                        missing = sorted(str(path.relative_to(self.workspace.workspace)) for path in row_required - delivered)
+                        if missing:
+                            failures.append('Requested report formats need the complete publication files: '
+                                + ', '.join(missing) + '. Deliver the exporter artifact set for an editable TeX project.')
+                if requested <= satisfied:
+                    return verified_paths
             except (ValueError,OSError,KeyError,TypeError,RuntimeError) as exc:
                 # Rejected candidates remain history, not a veto over another
                 # genuinely current publication delivered for the same source.
                 failures.append(str(exc))
+        if requested and requested <= satisfied:
+            return verified_paths
         if failures:
             raise ValueError('; '.join(dict.fromkeys(failures)))
         if self.work_lifecycle == 'integrated.v3' and identity is None:
@@ -931,6 +1003,7 @@ class PublicationToolGateway:
                             output,
                             title=request.title or None,
                             body_name=source.name,
+                            theme=request.theme or 'academic_paper',
                             badges=collect_verification_badges(self.root),
                             validate_asset=validate_asset,
                             **({'resolve_image': resolve_image}
