@@ -5,6 +5,28 @@
 按日期倒序记录用户可见的新增、优化与修复。
 当前用法见[使用指南](docs/USAGE_zh.md)，案例与限制见[成果展示](docs/showcase/README_zh.md)。
 
+## 2026-12-25（v2.12）
+
+### 新增
+
+- **持久化多路复用 SSH 连接池（`SSHConnectionPool`）**：新增 `runtime/ssh_pool.py`，支持心跳保活、凭据哈希隔离复用、并发通道限流、空闲回收及内存级远端清单缓存，重复远端命令提速约 `3.8×`。
+- **项目级 `.env` 凭据热更新与统一节点/模型设置**：新增 `integrations/local_env.py` 将密钥原子写入项目本地 `.env` 并即时热加载（零系统环境变量、零 `%APPDATA%` 污染）；统一收口设置入口至左下角，支持删除模型配置、配置图像生成路由（`routes.image`）与 `max_images` 额度，并新增 SSH/GPU 节点管理页（`HostsSettingsTab`）支持在线改密与一键探活。
+- **原生 PDF 预览、自由划选复制与文件右键菜单**：在 `desktop.py` 开启 `text_select=True` 恢复对话与预览区左键划选复制；右侧 `ArtifactDrawer` 默认改用 WebView2/浏览器内置原生 PDF 阅读器（免 Poppler，保留分页渲染切换）；新增通用文件右键菜单（`FileContextMenu`）及预览顶栏快捷操作，支持**在文件夹中显示**、**用系统默认应用打开**（拦截可执行脚本直接运行）和**复制相对/本机完整路径**。
+- **内置 LaTeX（`.tex`）直出学术 HTML 与离线公式渲染**：`report/html_export.py` 支持直接解析 `.tex`、`references.bib`、`\input{...}` 与 `\includegraphics`，采用括号配平解析器处理 `acmart` 导言、嵌套列宽表格、`\citet` 引用及基于 `.aux`/计数器的 `\label`/`\ref`/`\eqref`/`\autoref` 交叉引用；新增 `desktop-ui/src/utils/htmlMath.ts` 在沙箱 HTML 预览中离线预渲染 KaTeX 数学公式为原生 MathML。
+- **中断进程显式安全恢复与失败模型轮自动续跑**：在 `core/process.py` 新增 `reconcile_interrupted_process`，配合 `SessionView` 一键确认恢复卡片，将异常关窗遗留的 `running` 进程按规范封存为 `stopped` 并据实结算账本（绝不重放）；`ui.py` 点击「继续」时自动识别无回执的失败模型调用并走引擎官方 `retry_model=True` 恢复路径。
+
+### 优化
+
+- **桌面端切换会话与轮询提速 ~150–360×**：移除 `Workspace.delivery()` 磁盘扫描期间对全局 `self.lock` 的霸占，新增基于文件 stat 指纹的只读缓存（含 50ms 粗时钟新鲜度保护、环境变量密钥指纹及待审批提案自动绕过），`snapshot()` 改为倒序仅读最近 16 条回复；前端 `App.tsx` 支持已访问会话 0ms 瞬切、过期响应屏蔽与非重叠链式轮询。
+- **桌面工作台交互与排版升级**：侧栏会话按最近活跃时间倒序排列并右对齐展示相对时间（`刚刚`/`5m`/`2h`/`2d`）；打开或切换会话时自动滚到底部且尊重手动上翻；将「仅追加额度」与「追加并继续」清晰解耦；运行中发送的反馈实时显示排队气泡；全面升级 HTML 导出字体为现代清晰中英混排栈并强制齐平等宽数字（`lining-nums tabular-nums`），宽表格自动包裹 `.table-wrap` 横向滚动，彻底消除窄侧栏裁边。
+- **长会话上下文与收敛控速**：将稳态工作集上限提升至窗口 60%（最低 48k tokens）缓解长会话遗忘；为 `budget_pacing_notice` 增加绝对 token/请求底线；非阻塞视觉精修上限收敛为 2 轮；对齐过程说明语言与用户提问语言。
+
+### 修复
+
+- **独立复审视觉核验死锁**：明确 `tools/inspection.py` 规则——核实已存在且与当前图片 SHA-256 精确绑定的独立审图记录（`feedback.md` / `review.json`）即可支撑视觉核查结论，并在 `limitations` 披露未再次直接看图，不再误判为 `unresolved` 死锁；保留纯文本终端 JSON 的严格校验契约。
+- **桌面端优雅退出顺序**：`desktop.py` 关窗时改为先断开 SSH 连接池解除阻塞再等待 worker 落盘（放宽至 8 秒），从源头避免正常关窗制造孤儿进程。
+- **工具参数容错与本地服务静默**：在 `LLMClient` 单一入口及历史读取器统一处理提供商返回的工具参数尾部多余 JSON；豁免 `*_env` 环境变量名键免受 UI 脱敏误伤；UI CSP 放行 `data:` 图片与同源 `blob:` PDF 帧；静默处理客户端主动断开导致的 `WinError 10053` / `BrokenPipeError` 刷屏日志。
+
 ## 2026-12-09
 
 ### 新增

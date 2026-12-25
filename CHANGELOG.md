@@ -5,6 +5,28 @@
 User-visible additions, improvements and fixes in reverse chronological order.
 See [Usage](docs/USAGE.md) for current instructions and [Showcase](docs/showcase/README.md) for evidence and limits.
 
+## 2026-12-25 (v2.12)
+
+### Added
+
+- **Persistent Multiplexed SSH Pool (`SSHConnectionPool`)**: added `runtime/ssh_pool.py` with keepalive, credential-hash keyed connection reuse, bounded channel concurrency, idle eviction, and in-memory remote manifest caching (`~3.8×` faster repeated remote commands).
+- **Unified Project-Local Secrets & Host/Model Management UI**: added `integrations/local_env.py` for atomic project-local `.env` secret storage with live hot-reload (zero Windows system-env or `%APPDATA%` writes), model profile deletion, `routes.image` (`image_generate`) routing and `max_images` controls, and an SSH/GPU Hosts management tab (`HostsSettingsTab`) with password updates and one-click GPU probing consolidated under the bottom-left Settings entry.
+- **Native PDF Preview, Text Selection & OS File Context Menu**: enabled `text_select=True` in `pywebview` for full drag-selection/copy across conversations and previews; switched PDF preview in `ArtifactDrawer` to the built-in native browser/WebView2 PDF viewer (zero Poppler dependency, with optional Poppler page-raster fallback); added reusable right-click `FileContextMenu` and header actions for **Reveal in Folder**, **Open with Default App** (blocking direct execution of script/executable suffixes), and **Copy Relative / Absolute Path**.
+- **Built-In LaTeX (`.tex`) → Academic HTML Export & Offline Math Preview**: extended `report/html_export.py` to export `.tex` + `references.bib` + `\input{...}` + `\includegraphics` directly using brace-balanced LaTeX parsing, nested `tabular` column specs, `\citet`/`\cite`, and `.aux`/counter-based `\label`/`\ref`/`\eqref`/`\autoref` cross-reference resolution; added `desktop-ui/src/utils/htmlMath.ts` for offline KaTeX → native MathML pre-rendering inside sandboxed HTML previews.
+- **Explicit Interrupted-Process Recovery & Automatic Model-Retry on Resume**: added `core/process.py` `reconcile_interrupted_process` plus a one-click confirmation banner in `SessionView` to finalize orphaned `running` processes as `stopped` without replaying them (honestly settling the budget ledger); wired `ui.py` `resume` to invoke the engine's audited `retry_model=True` flow automatically when a failed LLM turn has no durable reply.
+
+### Improved
+
+- **~150–360× Faster Desktop Session Switching & Polling**: removed global `self.lock` contention during disk scans in `Workspace.delivery()`, added stat-validated read caching (with 50ms clock-skew guard, env-secret fingerprint, and automatic bypass during active approval proposals), reversed turn-reply collection to read only the latest 16 replies, and upgraded `App.tsx` with instant cached session switching, stale-response guards, and non-overlapping chained polling.
+- **Desktop Ergonomics & Typography**: sorted sidebar sessions by most recent activity with flush right-aligned relative timestamps (`刚刚`/`5m`/`2h`/`2d`), auto-scrolled conversations to the bottom on session open/switch while respecting manual scroll-up, separated standalone budget top-ups (`仅追加额度`) from top-up-and-resume (`追加并继续`), displayed live queued feedback bubbles while tasks are running, and upgraded exported HTML typography to modern CJK-friendly fonts with `lining-nums tabular-nums` and horizontally scrollable `.table-wrap` containers.
+- **Long-Session Context & Pacing Reliability**: raised steady working-set headroom (`60%` of context target, `min 48k`) to prevent long-session turn amnesia, added absolute token/request floors to `budget_pacing_notice`, capped non-blocking visual polish loops to 2 rounds, and kept progress commentary aligned with the user's request language.
+
+### Fixed
+
+- **Independent Review Visual Deadlock**: clarified `tools/inspection.py` so verifying an existing SHA-256 hash-bound independent visual-review artifact (`feedback.md` / `review.json`) satisfies visual checks (with absence of fresh direct viewing disclosed in `limitations`) instead of deadlocking as `unresolved`; restored strict plain-text terminal JSON validation.
+- **Graceful Desktop Shutdown**: closed pooled SSH channels before joining worker threads (8s grace window) in `desktop.py` so closing the desktop window mid-command cleanly finalizes receipts instead of leaving orphaned processes.
+- **Provider Tool-Call JSON Recovery & Local HTTP Noise**: normalized trailing `Extra data` on tool-call arguments at the single `LLMClient` boundary and historical readers, exempted `*_env` variable-name keys from UI redaction, allowed `data:` images in UI CSP, and silenced benign client-abort `WinError 10053` / `BrokenPipeError` logs.
+
 ## 2026-12-09
 
 ### Added

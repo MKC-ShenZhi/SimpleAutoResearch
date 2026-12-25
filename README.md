@@ -32,7 +32,7 @@ Real research is rarely a one-shot pipeline: papers shape hypotheses, code produ
 
 ## Desktop Research Workbench
 
-SimpleAutoResearch ships with a native desktop workbench (`simple-ar-desktop`, built with React + Tailwind + KaTeX inside `pywebview`) that shares the exact same task ledger and `models.toml` catalog as the CLI—complete with dark/light themes, automatic run on creation, execution approval, one-click inline budget continuation after pauses, session search, and live previews for Markdown, math formulas, figures and paginated PDFs.
+SimpleAutoResearch ships with a native desktop workbench (`simple-ar-desktop`, built with React + Tailwind + KaTeX inside `pywebview`) that shares the exact same task ledger, `models.toml` role routing, and `hosts.toml` SSH/GPU host catalog as the CLI—complete with dark/light themes, multi-session concurrency, remote GPU execution & live terminal telemetry, interactive figure canvas revision, standalone or auto-resuming budget top-ups, OS file context menus, and native previews for Markdown, offline KaTeX math, academic HTML reports, figures, and built-in PDFs.
 
 <table>
   <tr>
@@ -55,8 +55,8 @@ SimpleAutoResearch ships with a native desktop workbench (`simple-ar-desktop`, b
 |---|---|
 | **Continuing Projects & Cross-Task Reuse** | Pause safely at work boundaries and resume on the original ledger; iterate via `--resume-task`, transfer delivered code & `SKILL.md` methodology to new datasets via `--from-session ... --reuse artifacts`, recover from disconnects via `--retry-model`, and extend exhausted budgets via `--authorize-remaining`. |
 | **Independent Review & Honest Delivery** | An independent reviewer cross-checks original data, code and prose claims; contradictions trigger revision, and when budget or capability limits prevent full sign-off, the task honestly delivers `partial` with explicit `unresolved` items—**never faking `completed`**. |
-| **End-to-End Publication Pipeline** | Public literature search (verifiable DOIs & BibTeX) → modular experiment code → publication-grade PNG figures → portable LaTeX/PDF projects supporting Chinese XeLaTeX and supplied conference templates (e.g., NeurIPS 2025 / ACM). |
-| **Local-First & Explicit Boundaries** | Source materials are mounted read-only; process commands require explicit approval (with optional Linux `bwrap` sandboxing via `--sandbox-execution`); a shared budget ledger caps requests, tokens and processes; credentials stay in local env vars or OS keyring. |
+| **End-to-End Publication Pipeline** | Public literature search (verifiable DOIs & BibTeX) → local or remote SSH/GPU experiment code → reproducible figure bundles with canvas revision → self-contained academic HTML (Markdown & `.tex`) and portable LaTeX/PDF projects (XeLaTeX / NeurIPS / ACM). |
+| **Local-First & Explicit Boundaries** | Source materials are mounted read-only; process commands require explicit approval (with optional Linux `bwrap` sandboxing via `--sandbox-execution`); a shared budget ledger caps requests, tokens and processes; credentials stay in project-local `.env` or OS keyring with zero `%APPDATA%` writes. |
 
 ---
 
