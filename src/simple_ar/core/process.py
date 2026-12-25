@@ -380,17 +380,107 @@ def settle_process_record(record: dict, ledger: BudgetLedger) -> None:
     )
 
 
+def _is_local_pid_alive(pid: int) -> bool | None:
+    """Return True if a local OS process with `pid` is currently running, False if exited, None if unknown."""
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                err = ctypes.get_last_error()
+                # ERROR_INVALID_PARAMETER (87) -> process does not exist; ACCESS_DENIED (5) -> exists
+                if err == 5:
+                    return True
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return code.value == STILL_ACTIVE
+                return None
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return None
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+
+
+def probe_process_liveness(
+    record: dict,
+    *,
+    project_root: Path | None = None,
+    remote_timeout_sec: float = 5.0,
+) -> dict[str, Any]:
+    """Non-destructively probe whether a recorded `running` process still appears alive.
+
+    Checks local OS PID liveness for local executions, and optionally probes a
+    recorded remote SSH PID/PGID via the pooled SSH transport without killing
+    or restarting anything. Never fabricates liveness when unknown.
+    """
+    remote_host = record.get("remote_host")
+    remote_pid = record.get("remote_pid") or record.get("remote_pgid")
+    if isinstance(remote_host, str) and remote_host.strip():
+        if isinstance(remote_pid, int) and remote_pid > 0 and project_root is not None:
+            try:
+                from simple_ar.runtime.hosts import HostCatalog
+                from simple_ar.runtime.ssh_pool import default_ssh_pool
+
+                host = HostCatalog.discover(project_root).get(remote_host.strip())
+                pw = os.environ.get(host.password_env) if host.password_env else None
+                with default_ssh_pool().acquire(host, pw) as client:
+                    _, stdout, _ = client.exec_command(
+                        f"kill -0 {int(remote_pid)} 2>/dev/null && echo ALIVE || echo DEAD",
+                        timeout=remote_timeout_sec,
+                    )
+                    out = stdout.read().decode("utf-8", errors="replace").strip()
+                    if out == "ALIVE":
+                        return {"alive": True, "kind": "remote_ssh", "pid": int(remote_pid), "host": remote_host, "detail": f"Remote process {remote_pid} on {remote_host} is still alive"}
+                    if out == "DEAD":
+                        return {"alive": False, "kind": "remote_ssh", "pid": int(remote_pid), "host": remote_host, "detail": f"Remote process {remote_pid} on {remote_host} is not running"}
+            except Exception as exc:
+                return {"alive": None, "kind": "remote_ssh", "pid": int(remote_pid), "host": remote_host, "detail": f"Remote liveness probe inconclusive: {exc}"}
+        return {"alive": None, "kind": "remote_ssh", "pid": remote_pid if isinstance(remote_pid, int) else None, "host": remote_host, "detail": "Remote execution has no probeable remote PID"}
+
+    pid = record.get("pid")
+    if isinstance(pid, int) and pid > 0:
+        alive = _is_local_pid_alive(pid)
+        detail = (
+            f"Local process pid={pid} is still alive" if alive is True
+            else f"Local process pid={pid} has exited" if alive is False
+            else f"Local process pid={pid} liveness inconclusive"
+        )
+        return {"alive": alive, "kind": "local_pid", "pid": pid, "detail": detail}
+    return {"alive": None, "kind": "unknown", "pid": None, "detail": "No PID recorded on receipt"}
+
+
 def reconcile_interrupted_process(
     receipt_path: Path,
     ledger: BudgetLedger,
     *,
     reason: str = "Interrupted by client shutdown; confirmed stopped without replay",
+    force: bool = False,
+    liveness_probe: Callable[[dict], dict[str, Any]] | None = None,
 ) -> dict:
     """Finalize an orphaned 'running' process receipt as 'stopped' without replaying it.
 
-    Preserves audit integrity: accounts for the spent process invocation and bounded
-    elapsed wall time in BudgetLedger and records empty/available tails rather than
-    re-executing a potentially side-effecting command.
+    When `force=False` (default) and a liveness probe reports the process is still
+    alive (`alive is True`), refuses to mark it stopped so long-running jobs are
+    not accidentally orphaned. Preserves audit integrity: accounts for the spent
+    process invocation and bounded elapsed wall time in BudgetLedger and records
+    empty/available tails rather than re-executing a side-effecting command.
     """
     from datetime import datetime, timezone
 
@@ -398,6 +488,14 @@ def reconcile_interrupted_process(
     if record.get("status") in {"finished", "stopped"}:
         settle_process_record(record, ledger)
         return record
+    if not force:
+        probe_fn = liveness_probe or probe_process_liveness
+        probe = probe_fn(record)
+        if probe.get("alive") is True:
+            raise RuntimeError(
+                f"Process appears to still be running ({probe.get('detail')}); "
+                "wait for it to finish or confirm force=True before reconciling as stopped."
+            )
     now = datetime.now(timezone.utc)
     timeout_sec = float(record.get("timeout_sec") or 60.0)
     duration_sec = 0.0
