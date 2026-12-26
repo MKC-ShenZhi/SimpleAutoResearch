@@ -283,6 +283,51 @@ Acc & 0.8972 \\
             self.assertIn(r"$5\%$", html_out)
             self.assertIn("(5% overall)", html_out)
 
+    def test_acmart_description_and_acks_macros_strip_cleanly_in_html(self) -> None:
+        from simple_ar.report.html_export import export_html_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            out = Path(tmp) / "out"
+            (src / "figures").mkdir(parents=True)
+            (src / "figures" / "fig1.png").write_bytes(_TINY_PNG)
+            (src / "paper.tex").write_text(
+                r"""\documentclass[sigconf,nonacm]{acmart}
+\title{ACM Accessibility Cleanup}
+\acmSubmissionID{1234}
+\acmPrice{15.00}
+\begin{document}
+\shortauthors{Smith et al.}
+\maketitle
+\begin{abstract}
+Compact abstract.
+\end{abstract}
+\section{Results}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig1.png}
+\caption{Performance comparison across regularization penalties.}
+\Description{Two-panel figure comparing L1, L2, and ElasticNet RMSE and sparsity.}
+\label{fig:perf}
+\end{figure}
+\begin{acks}
+We thank the reviewers for helpful comments.
+\end{acks}
+\end{document}
+""",
+                encoding="utf-8",
+            )
+            export_html_report(src, out, body_name="paper.tex", include_katex_cdn=False)
+            html_out = (out / "index.html").read_text(encoding="utf-8")
+            self.assertNotIn(r"\Description", html_out)
+            self.assertNotIn("Two-panel figure comparing L1, L2", html_out)
+            self.assertNotIn(r"\shortauthors", html_out)
+            self.assertNotIn(r"\acmSubmissionID", html_out)
+            self.assertNotIn(r"\begin{acks}", html_out)
+            self.assertIn("Performance comparison across regularization penalties.", html_out)
+            self.assertIn("Acknowledgments", html_out)
+            self.assertIn("We thank the reviewers for helpful comments.", html_out)
+
     def test_latex_image_targets_prefer_raster_toggle(self) -> None:
         from simple_ar.report.html_export import latex_image_targets
 

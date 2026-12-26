@@ -10,14 +10,16 @@ from copy import deepcopy
 import json
 from typing import Any, Callable
 
+from simple_ar.core.schema_versions import (
+    INTEGRATED_WORK_LIFECYCLE_SET as INTEGRATED_WORK_LIFECYCLES,
+    PROTOCOL_NATIVE_HISTORY as NATIVE_HISTORY_POLICY,
+)
 from simple_ar.integrations.llm import check_llm_call_stop, estimate_native_input_tokens
 from simple_ar.core.working_context import RECEIPT_SUPPLY_POLICIES
 
 
 # Production contracts consume the same retained observations and working memory.
 RETAINED_PROFESSIONAL_CONTRACTS = frozenset({'work.v5', 'work.v12'})
-NATIVE_HISTORY_POLICY = 'closed_observations.v1'
-INTEGRATED_WORK_LIFECYCLES = frozenset({'integrated.v3'})
 
 
 def continuation_blocks(blocks: list[list[dict]], *, policy: str | None, thinking_mode: str) -> list[list[dict]]:

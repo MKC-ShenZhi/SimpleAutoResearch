@@ -7,6 +7,12 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.json_schema import SkipJsonSchema
 
+from simple_ar.core.schema_versions import (
+    PRESENTED_EVIDENCE_POLICIES as _PRESENTED_EVIDENCE_POLICIES,
+    PRIORITY_SOURCE_POLICIES as _PRIORITY_SOURCE_POLICIES,
+    SHARED_EXECUTION_PROTOCOLS as _SHARED_EXECUTION_PROTOCOLS,
+    WORK_MATERIAL_POLICIES as _WORK_MATERIAL_POLICIES,
+)
 from simple_ar.tools.specs import CommonToolSpec
 from simple_ar.tools.workspace import FileWindow
 
@@ -19,13 +25,8 @@ class _InspectionDispatchRaised(BaseException):
         self.original = original
 
 
-_SHARED_EXECUTION_PROTOCOLS = frozenset({'shared.v1', 'shared.v2'})
-_PRIORITY_SOURCE_POLICIES = frozenset({'priority.v4'})
-_PRESENTED_EVIDENCE_POLICIES = frozenset({'presented.v6'})
-
 SHARED_INSPECTION_OPERATIONS = frozenset({'read_file', 'list_directory', 'search_files', 'compile_python',
     'write_file', 'edit_file', 'copy_file', 'copy_project', 'run_process', 'inspect_images'})
-_WORK_MATERIAL_POLICIES = frozenset({'operations.v1', 'operations.v3'})
 
 
 class _InspectionHistory(BaseModel):

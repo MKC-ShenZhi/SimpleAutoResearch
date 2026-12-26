@@ -15,6 +15,7 @@ import re
 from typing import Any, Callable
 
 from simple_ar.core.artifacts import write_json
+from simple_ar.core.schema_versions import SCHEMA_REPORT_EXPORT_HTML
 from simple_ar.report.export import ReportExportError, _asset_path
 
 _IMAGE_MIME = {
@@ -769,6 +770,8 @@ def _latex_to_markdown_for_html(
             "title", "subtitle", "author", "affiliation", "institution", "city", "country",
             "email", "orcid", "keywords", "ccsdesc", "setcopyright", "copyrightyear",
             "acmYear", "acmDOI", "acmISBN", "acmConference", "acmBooktitle",
+            "acmPrice", "acmSubmissionID", "shortauthors", "Description",
+            "thanks", "titlenote", "subtitlenote", "authornote", "authornotemark",
             "received", "label", "bibliographystyle", "bibliography", "vspace", "hspace",
             "pagestyle", "thispagestyle", "settopmatter",
         },
@@ -856,6 +859,7 @@ def _latex_to_markdown_for_html(
 
     # Structural blocks
     body = re.sub(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", r"\n\n## Abstract\n\n\1\n\n", body, flags=re.DOTALL)
+    body = re.sub(r"\\begin\{acks\}(.*?)\\end\{acks\}", r"\n\n## Acknowledgments\n\n\1\n\n", body, flags=re.DOTALL)
     body = re.sub(r"\\section\*?\{([^}]+)\}", r"\n\n## \1\n\n", body)
     body = re.sub(r"\\subsection\*?\{([^}]+)\}", r"\n\n### \1\n\n", body)
     body = re.sub(r"\\subsubsection\*?\{([^}]+)\}", r"\n\n#### \1\n\n", body)
@@ -992,7 +996,7 @@ def export_html_report(
     (output_dir / "source.md").write_text(markdown_text, encoding="utf-8")
     (output_dir / "index.html").write_text(document, encoding="utf-8")
     manifest: dict[str, Any] = {
-        "schema_version": "report_export_html.v1",
+        "schema_version": SCHEMA_REPORT_EXPORT_HTML,
         "status": "exported",
         "format": "html",
         "theme": theme,

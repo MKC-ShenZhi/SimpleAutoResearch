@@ -5,10 +5,15 @@
 按日期倒序记录用户可见的新增、优化与修复。
 当前用法见[使用指南](docs/USAGE_zh.md)，案例与限制见[成果展示](docs/showcase/README_zh.md)。
 
-## 未发布（v2.13 — M1 & M2）
+## 未发布（v2.13 — M1、M2、M3 & M4）
 
 ### 新增
 
+- **桌面端一键启动、快捷方式安装与独立 Wheel 分发就绪（`desktop.py`、`pyproject.toml`、`scripts/`）**：
+  - 新增 `[project.gui-scripts]` 入口 `simple-ar-desktop-gui`（Windows 下原生无黑窗 `pythonw.exe` 入口），Wheel 构建自动打包全部前端编译产物 `desktop_assets`、应用图标 `desktop_icon.ico` 与报告模板，并通过隔离纯净虚拟环境端到端验证。
+  - 加固 `simple-ar-desktop` 启动路径解析（`resolve_desktop_roots`：指定 `--project-root` 自动推导 `<project-root>/runs`、支持 `SIMPLE_AR_PROJECT_ROOT`、从系统受保护目录启动时安全回退至 `~/SimpleAutoResearch`），无控制台模式下出错弹出原生提示框，并新增无头自检参数 `--check` 校验静态资源与 `/api/meta` 回路服务。
+  - 新增跨平台一键启动脚本：`scripts/launch-desktop.ps1`、`scripts/install-desktop-shortcut.ps1`（一键创建/卸载带应用图标的 Windows 桌面与开始菜单快捷方式）和 `scripts/launch-desktop.sh`（macOS / Linux）。
+- **Schema 与协议标签中心注册表（`core/schema_versions.py`）**：统一收口活跃的落盘 `schema_version` 与运行期协议标识并提供面向用户的语义化名称映射（`describe_protocol`），在严格保持历史会话读取兼容的同时确保前台界面与文档零内部 `*.vN` 黑话泄漏。
 - **长会话上下文与防失忆五项工程兜底（`core/context_guards.py`、`core/working_context.py`、`app/tool_messages.py`）**：
   - **短期轨迹保底（`recent_turn_floor=3`）**：在可选历史大文件准入前优先锁定最近 3 轮完整交互（`T / T-1 / T-2`），彻底避免旧大文件将近期轨迹挤出造成“逐轮失忆”。
   - **确定性近期动作速查表（`build_runtime_state_card`）**：直接从不可变审计日志投影最近 12 次工具调用（`turn | tool | target | status | sha`）至 `base_context['recent_actions_card']`（~250–350 tokens，零模型幻觉，永不被大文件挤掉）。
@@ -20,11 +25,17 @@
 
 ### 优化
 
+- **桌面前端 Rollup 分包与按需懒加载（`desktop-ui/vite.config.ts`、`desktop-ui/src/App.tsx`）**：拆分 `vendor-react` / `vendor-katex` / `vendor-markdown` / `vendor-icons` 独立缓存块并将 `SettingsView` 与 `ArtifactDrawer` 改为 `React.lazy` 懒加载，主入口包降至 `~92 kB`（gzip `~25 kB`），彻底消除 500 KB 分包告警并加快冷启动。
+- **ACM 论文 HTML 导出清洗增强（`report/html_export.py`）**：完整过滤 `acmart` 无障碍与元数据宏（`\Description{...}`、`\shortauthors`、`\acmPrice`、`\acmSubmissionID`、`\thanks` 等）并将 `\begin{acks}...\end{acks}` 自动转为 `Acknowledgments` 章节，消除双格式 ACM 交付中的原始 LaTeX 文本残留。
 - **高 DPI 图像透明传输降采样与非阻塞收敛信号（`reviewing/visual.py`、`tools/visual.py`）**：`inspect_images` 遇到超过 419 万像素的高分辨率出版级图表时，自动在传输层使用 Lanczos 无损比例降采样送入 VLM 审图，保持工作区原图与 SHA-256 绑定不变并在 `metadata.vlm_transport_resized` 透明披露尺寸；同时在 `blocking_count == 0` 时输出确定性非阻塞收敛摘要，避免为排版微调警告反复重编 PDF。
 - **进程预算水位感知（`core/budget.py`、`tools/publication.py`）**：`budget_pacing_notice` 除监控 `llm_requests` 与 `total_tokens` 外，新增 `process_invocations` 剩余水位提醒，在剩余进程接近复合 PDF 编译门槛（4–6 次进程）时提前引导收口至 `review_result` / `deliver_result`，避免突发资源耗尽暂停。
 - **独立复核轮次封顶与脚本合并约束（`tools/inspection_messages.py`、`tools/inspection.py`）**：将独立复核的工具探索轮次明确封顶为首审 `8` 轮、增量复审 `4` 轮（由 `force_close` 强制收口并在复核系统提示前置告知），同时引导将多项数值/HTML/PDF/哈希核查合并为一个验证脚本，防止单次复核通过拆写微型脚本耗尽全任务共享请求预算。
 - **arXiv 跨实例进程级节流与 429 跨源回退提示（`literature/arxiv_client.py`）**：在进程全局强制 3.0s 最小请求间隔（跨不同 `ArxivSearchClient` 实例生效），并在 429 限流与熔断提示中明确引导切换 `openalex` / `Crossref`，减少触发限流与绕路爬虫。
 - **更清晰的出版与文献摄取工具提示（`report/export.py`、`tools/publication.py`、`research/documents/ingest.py`）**：明确缺失 Pandoc/TeX 的替代路径、直接编译 `.tex` 时省略 `layout`/`template` 的说明，以及 `find_source_passages` 误传搜索列表文件而非 `document_bundle.v1` 时的可操作指引。
+
+### 修复
+
+- **纯净机器 Wheel 安装依赖缺失（`pyproject.toml`、`uv.lock`）**：显式补全 `httpx`、`paramiko`、`pillow`、`requests` 四项直接运行依赖（修复 `openai>=3` 底层切换 `httpx2` 后新环境安装报 `ModuleNotFoundError: httpx` 的隐藏缺陷），并通过隔离纯净虚拟环境 Wheel 安装与 `simple-ar-desktop --check` 验证。
 
 ## 2026-12-25（v2.12）
 
