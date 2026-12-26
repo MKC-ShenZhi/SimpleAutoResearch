@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { PanelLeftOpen, X } from 'lucide-react';
 import { api } from './api';
-import { ArtifactDrawer } from './components/ArtifactDrawer';
 import { NewResearchView } from './components/NewResearchView';
 import { SessionView } from './components/SessionView';
-import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import type { DeliveryFile, DeliverySnapshot, MetaResponse, TaskListItem, TaskSnapshot } from './types';
+
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((mod) => ({ default: mod.SettingsView }))
+);
+const ArtifactDrawer = lazy(() =>
+  import('./components/ArtifactDrawer').then((mod) => ({ default: mod.ArtifactDrawer }))
+);
 
 type ViewMode = 'new' | 'session' | 'settings';
 
@@ -270,7 +275,15 @@ export function App() {
               onNotify={notify}
             />
           ) : viewMode === 'settings' ? (
-            <SettingsView onUpdated={loadMetaAndTasks} onNotify={notify} />
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                  正在加载设置…
+                </div>
+              }
+            >
+              <SettingsView onUpdated={loadMetaAndTasks} onNotify={notify} />
+            </Suspense>
           ) : snapshot ? (
             <SessionView
               meta={meta}
@@ -302,19 +315,30 @@ export function App() {
 
         {/* Right Artifact & Evidence Drawer */}
         {viewMode === 'session' && drawerOpen && snapshot && (
-          <ArtifactDrawer
-            snapshot={snapshot}
-            delivery={delivery}
-            selectedFile={selectedFile}
-            onSelectFile={setSelectedFile}
-            onReuseVersion={(origin) => {
-              setReuseOrigin(origin);
-              setViewMode('new');
-              setDrawerOpen(false);
-            }}
-            onNotify={notify}
-            onClose={() => setDrawerOpen(false)}
-          />
+          <Suspense
+            fallback={
+              <aside
+                className="flex h-full w-96 shrink-0 items-center justify-center border-l text-[13px]"
+                style={{ backgroundColor: 'var(--bg-sidebar)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+              >
+                正在加载成果预览…
+              </aside>
+            }
+          >
+            <ArtifactDrawer
+              snapshot={snapshot}
+              delivery={delivery}
+              selectedFile={selectedFile}
+              onSelectFile={setSelectedFile}
+              onReuseVersion={(origin) => {
+                setReuseOrigin(origin);
+                setViewMode('new');
+                setDrawerOpen(false);
+              }}
+              onNotify={notify}
+              onClose={() => setDrawerOpen(false)}
+            />
+          </Suspense>
         )}
       </main>
 

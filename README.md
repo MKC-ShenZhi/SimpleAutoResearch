@@ -113,6 +113,22 @@ uv sync --locked --extra desktop
 uv run simple-ar-desktop
 ```
 
+Or use the one-click launchers (windowless on Windows, zero terminal flash):
+
+```powershell
+# Windows: launch directly or install Desktop + Start Menu shortcuts
+.\scripts\launch-desktop.ps1
+.\scripts\install-desktop-shortcut.ps1
+
+# Verify bundled desktop assets & local HTTP serving headlessly
+uv run simple-ar-desktop --check
+```
+
+```bash
+# macOS / Linux
+./scripts/launch-desktop.sh
+```
+
 Open **Model & Connection Settings** in the left sidebar to configure your OpenAI-compatible endpoint, model ID and API key (shared with the CLI via `models.toml`), then create a task, attach files/folders and run.
 
 ### Option B: Run, Iterate & Reuse from the CLI

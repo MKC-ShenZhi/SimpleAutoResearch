@@ -113,6 +113,22 @@ uv sync --locked --extra desktop
 uv run simple-ar-desktop
 ```
 
+或使用一键启动与快捷方式脚本（Windows 下无黑窗弹窗）：
+
+```powershell
+# Windows：直接一键启动，或安装桌面与开始菜单快捷方式
+.\scripts\launch-desktop.ps1
+.\scripts\install-desktop-shortcut.ps1
+
+# 无头自检（验证内置前端资源与本地回路服务）
+uv run simple-ar-desktop --check
+```
+
+```bash
+# macOS / Linux
+./scripts/launch-desktop.sh
+```
+
 在工作台左侧 **“模型与连接设置”** 中填写你的 OpenAI 兼容端点、模型 ID 和 API Key（与 CLI 共用 `models.toml`），即可在界面中新建任务、挂载目录/文件、一键启动并预览成果。
 
 ### 方式 B：使用 CLI 运行、反馈与跨项目复用

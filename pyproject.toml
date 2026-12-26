@@ -6,16 +6,20 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "arxiv>=3.0.0",
+    "httpx>=0.27.0",
     "matplotlib>=3.10",
     "markdown-it-py>=4",
     "jsonschema>=4.26,<5",
     "openai>=2.34.0",
     "packaging>=24.0",
+    "paramiko>=3.4.0",
+    "pillow>=10.0.0",
     "pyalex>=0.21",
     "pydantic>=2.13.3",
     "pyflakes==3.4.0",
     "pypdf[fonts]>=6.19.0",
     "python-dotenv>=1.2.2",
+    "requests>=2.31.0",
     "rich>=15.0.0",
     "tomlkit>=0.13",
     "tqdm>=4.67.3",
@@ -33,6 +37,9 @@ simple-ar = "simple_ar.cli.main:main"
 simple-ar-checks = "simple_ar.app.dev_checks:main"
 simple-ar-desktop = "simple_ar.desktop:main"
 
+[project.gui-scripts]
+simple-ar-desktop-gui = "simple_ar.desktop:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -41,6 +48,7 @@ build-backend = "hatchling.build"
 # Also safe to build from an exported tree without Git metadata.
 include = [
     "/src", "/templates/report", "/tests", "/examples", "/docs",
+    "/scripts/launch-desktop.ps1", "/scripts/launch-desktop.sh", "/scripts/install-desktop-shortcut.ps1",
     # Source-tree test and adapter consumers; never include benchmark outputs.
     "/benchmark/__init__.py", "/benchmark/adapter_contract.py",
     "/benchmark/arc_bench/adapter.py", "/benchmark/arc_bench/batch_runner.py",

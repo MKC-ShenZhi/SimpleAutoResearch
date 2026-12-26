@@ -5,10 +5,15 @@
 User-visible additions, improvements and fixes in reverse chronological order.
 See [Usage](docs/USAGE.md) for current instructions and [Showcase](docs/showcase/README.md) for evidence and limits.
 
-## Unreleased (v2.13 — M1 & M2)
+## Unreleased (v2.13 — M1, M2, M3 & M4)
 
 ### Added
 
+- **One-Click Desktop Launchers & Packaged Distribution Readiness (`desktop.py`, `pyproject.toml`, `scripts/`)**:
+  - Added `[project.gui-scripts]` entry `simple-ar-desktop-gui` (windowless `pythonw.exe`-backed executable on Windows with zero console flash) alongside bundled `desktop_assets` and `desktop_icon.ico` verified in clean-venv wheel builds.
+  - Hardened `simple-ar-desktop` with safe default root resolution (`resolve_desktop_roots`: derives `<project-root>/runs` automatically, honors `SIMPLE_AR_PROJECT_ROOT`, and falls back to `~/SimpleAutoResearch` when invoked from protected OS/system directories), native Windows error dialogs when running windowless, and a headless `--check` self-test verifying asset serving and `/api/meta`.
+  - Added cross-platform launcher scripts: `scripts/launch-desktop.ps1`, `scripts/install-desktop-shortcut.ps1` (creates/removes Windows Desktop & Start Menu `.lnk` shortcuts with the bundled icon), and `scripts/launch-desktop.sh` (macOS/Linux).
+- **Centralized Schema & Protocol Registry (`core/schema_versions.py`)**: consolidated active persisted `schema_version` and internal runtime protocol identifiers with human-readable domain labels (`describe_protocol`), ensuring user-facing surfaces stay free of internal `*.vN` jargon while preserving full backward compatibility with historical sessions.
 - **Long-Horizon Context Engineering Safeguards (`core/context_guards.py`, `core/working_context.py`, `app/tool_messages.py`)**:
   - **Short-Horizon Recent-Turn Floor (`recent_turn_floor=3`)**: protects the latest 3 non-empty turns (`T`, `T-1`, `T-2`) before optional preferred historical observations can fill the working ceiling, preventing large old artifacts from causing turn-to-turn amnesia.
   - **Deterministic Runtime State Card (`build_runtime_state_card`)**: projects the latest 12 accepted journaled tool calls (`turn | tool | target | status | sha`) deterministically into `base_context['recent_actions_card']` (~250–350 tokens, zero LLM summarization, never evicted by file reads).
@@ -20,11 +25,17 @@ See [Usage](docs/USAGE.md) for current instructions and [Showcase](docs/showcase
 
 ### Improved
 
+- **Desktop UI Code Splitting & Lazy Views (`desktop-ui/vite.config.ts`, `desktop-ui/src/App.tsx`)**: split vendor bundles (`vendor-react`, `vendor-katex`, `vendor-markdown`, `vendor-icons`) via Rollup `manualChunks` and lazy-loaded `SettingsView` and `ArtifactDrawer`, cutting the main entry chunk to `~92 kB` (`~25 kB` gzip) with zero Vite chunk-size warnings.
+- **Clean `acmart` HTML Export (`report/html_export.py`)**: stripped ACM accessibility/frontmatter macros (`\Description{...}`, `\shortauthors`, `\acmPrice`, `\acmSubmissionID`, `\thanks`, author notes) and converted `\begin{acks}...\end{acks}` into an `Acknowledgments` heading so dual-format ACM PDF + HTML deliveries render with zero leaked LaTeX commands.
 - **Transparent High-DPI VLM Transport Downsampling & Non-Blocking Convergence (`reviewing/visual.py`, `tools/visual.py`)**: `inspect_images` now automatically downsamples oversized publication figures (`> 4.19M` pixels) in-transit via Lanczos before calling the VLM while keeping the workspace original figure untouched and SHA-256 bound (disclosing exact dimensions in `metadata.vlm_transport_resized`), and emits a deterministic non-blocking summary when `blocking_count == 0` to prevent endless cosmetic re-export loops.
 - **Process-Budget Pacing Awareness (`core/budget.py`, `tools/publication.py`)**: `budget_pacing_notice` now monitors `process_invocations` alongside `llm_requests` and `total_tokens`, warning early when remaining process capacity approaches compound PDF export requirements (4–6 processes) so runs converge cleanly to `review_result` and `deliver_result` instead of hitting a surprise resource pause.
 - **Bounded Independent Review Pacing (`tools/inspection_messages.py`, `tools/inspection.py`)**: caps independent review investigation rounds at `8` tool rounds for initial reviews and `4` for incremental re-reviews (enforced via `force_close` and stated upfront in the reviewer system prompt) and directs reviewers to consolidate programmatic checks into one script rather than sequential micro-scripts, preventing a single review from exhausting the shared task request budget.
 - **Process-Wide arXiv Request Throttling & 429 Cross-Provider Fallback (`literature/arxiv_client.py`)**: enforces a process-wide 3.0s minimum interval across separate `ArxivSearchClient` instances and adds explicit cross-provider fallback guidance (`openalex` / `Crossref`) to `ArxivRateLimitError` messages.
 - **Clearer Export & Literature Ingest Hints (`report/export.py`, `tools/publication.py`, `research/documents/ingest.py`)**: clarifies missing-Pandoc/TeX fallback paths, documents omitting `layout`/`template` when compiling standalone `.tex` files, and gives actionable guidance when `find_source_passages` receives a search result file instead of an ingested `document_bundle.v1` JSON.
+
+### Fixed
+
+- **Clean-Machine Wheel Packaging Dependencies (`pyproject.toml`, `uv.lock`)**: explicitly declared direct runtime dependencies (`httpx`, `paramiko`, `pillow`, `requests`) that previously relied on transitive installs (preventing `ModuleNotFoundError: httpx` when `openai>=3` switched to `httpx2`), verified via an isolated clean-venv wheel install and `simple-ar-desktop --check`.
 
 ## 2026-12-25 (v2.12)
 
